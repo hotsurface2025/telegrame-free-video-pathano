@@ -34,11 +34,11 @@ async def create_and_send_video(chat_id: int, message_id: int, text: str, contex
     video_path = os.path.join(OUTPUT_DIR, f"video_{prefix}.mp4")
 
     try:
-        # ১. স্লাইড তৈরি (আলাদা থ্রেডে)
-        await asyncio.to_thread(generate_bangla_slide, text, slide_path, SLIDE_WIDTH, SLIDE_HEIGHT)
-
-        # ২. edge-tts দিয়ে বাংলা ভয়েসওভার (অ্যাসিঙ্ক, সম্পূর্ণ ফ্রি)
-        await bangla_tts_async(text, audio_path)
+        # ১ ও ২. স্লাইড তৈরি এবং বাংলা ভয়েসওভার একসাথে (প্যারালালে) চালানো
+        await asyncio.gather(
+            asyncio.to_thread(generate_bangla_slide, text, slide_path, SLIDE_WIDTH, SLIDE_HEIGHT),
+            bangla_tts_async(text, audio_path),
+        )
 
         # ৩. ভিডিও বানানো (আলাদা থ্রেডে)
         await asyncio.to_thread(make_video, slide_path, audio_path, video_path)
