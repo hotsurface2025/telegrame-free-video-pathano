@@ -1,23 +1,30 @@
 import html
 import os
+import shutil
 import subprocess
 import tempfile
 from PIL import Image, ImageDraw, ImageFont
 
-EDGE_CANDIDATES = [
+WINDOWS_EDGE_CANDIDATES = [
     r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe",
     r"C:\Program Files\Microsoft\Edge\Application\msedge.exe",
 ]
 
+LINUX_BROWSER_NAMES = ["chromium", "chromium-browser", "google-chrome", "msedge"]
 
-def _find_edge() -> str | None:
-    for path in EDGE_CANDIDATES:
+
+def _find_browser() -> str | None:
+    for path in WINDOWS_EDGE_CANDIDATES:
         if os.path.exists(path):
             return path
+    for name in LINUX_BROWSER_NAMES:
+        found = shutil.which(name)
+        if found:
+            return found
     return None
 
 
-def _render_with_edge(text: str, output_path: str, width: int, height: int, edge_path: str) -> bool:
+def _render_with_browser(text: str, output_path: str, width: int, height: int, browser_path: str) -> bool:
     escaped = html.escape(text)
     font_size = 54 if len(text) < 220 else (44 if len(text) < 450 else 36)
 
@@ -31,7 +38,7 @@ def _render_with_edge(text: str, output_path: str, width: int, height: int, edge
     width: {width}px;
     height: {height}px;
     overflow: hidden;
-    font-family: "Nirmala UI", "Noto Sans Bengali", "SolaimanLipi", sans-serif;
+    font-family: "Nirmala UI", "Noto Sans Bengali", "Lohit Bengali", "SolaimanLipi", sans-serif;
   }}
   body {{
     background: linear-gradient(160deg, #0f172a 0%, #1e293b 50%, #0f172a 100%);
@@ -73,10 +80,11 @@ def _render_with_edge(text: str, output_path: str, width: int, height: int, edge
         file_url = "file:///" + html_path.replace("\\", "/")
         abs_out = os.path.abspath(output_path)
         cmd = [
-            edge_path,
+            browser_path,
             "--headless",
             "--disable-gpu",
             "--no-sandbox",
+            "--disable-dev-shm-usage",
             "--hide-scrollbars",
             f"--window-size={width},{height}",
             f"--screenshot={abs_out}",
@@ -97,6 +105,7 @@ def _render_with_pillow(text: str, output_path: str, width: int, height: int) ->
         "C:/Windows/Fonts/Nirmala.ttc",
         "C:/Windows/Fonts/Vrinda.ttf",
         "/usr/share/fonts/truetype/noto/NotoSansBengali-Regular.ttf",
+        "/usr/share/fonts/truetype/lohit-bengali/Lohit-Bengali.ttf",
         "C:/Windows/Fonts/Arial.ttf",
     ]
     font_path = next((p for p in font_candidates if os.path.exists(p)), None)
@@ -135,11 +144,11 @@ def _render_with_pillow(text: str, output_path: str, width: int, height: int) ->
 def generate_bangla_slide(text: str, output_path: str, width: int = 1080, height: int = 1920) -> str:
     """
     বাংলা টেক্সটসহ মোবাইল-ফ্রেন্ডলি (9:16) স্লাইড ইমেজ তৈরি করে।
-    উইন্ডোজে Microsoft Edge headless দিয়ে নিখুঁত বাংলা রেন্ডারিং করে, না থাকলে Pillow ব্যবহার করে।
+    উইন্ডোজে Edge বা লিনাক্সে Chromium headless দিয়ে নিখুঁত বাংলা রেন্ডারিং করে, না থাকলে Pillow ব্যবহার করে।
     """
     os.makedirs(os.path.dirname(output_path) or ".", exist_ok=True)
-    edge_path = _find_edge()
-    if edge_path and _render_with_edge(text, output_path, width, height, edge_path):
+    browser_path = _find_browser()
+    if browser_path and _render_with_browser(text, output_path, width, height, browser_path):
         return output_path
 
     _render_with_pillow(text, output_path, width, height)
