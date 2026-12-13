@@ -12,6 +12,14 @@ WINDOWS_EDGE_CANDIDATES = [
 
 LINUX_BROWSER_NAMES = ["chromium", "chromium-browser", "google-chrome", "msedge"]
 
+THEMES = {
+    "emerald": ("#064e3b", "#0f172a", "#10b981"),
+    "blue": ("#1e3a8a", "#0f172a", "#3b82f6"),
+    "purple": ("#4c1d95", "#0f172a", "#8b5cf6"),
+    "amber": ("#78350f", "#0f172a", "#f59e0b"),
+    "rose": ("#881337", "#0f172a", "#f43f5e"),
+}
+
 
 def _find_browser() -> str | None:
     for path in WINDOWS_EDGE_CANDIDATES:
@@ -24,9 +32,26 @@ def _find_browser() -> str | None:
     return None
 
 
-def _render_with_browser(text: str, output_path: str, width: int, height: int, browser_path: str) -> bool:
-    escaped = html.escape(text)
-    font_size = 54 if len(text) < 220 else (44 if len(text) < 450 else 36)
+def _render_with_browser(
+    text: str,
+    output_path: str,
+    width: int,
+    height: int,
+    browser_path: str,
+    topic: str = "",
+    title: str = "",
+    theme: str = "emerald",
+) -> bool:
+    escaped_text = html.escape(text)
+    escaped_topic = html.escape(topic) if topic else ""
+    escaped_title = html.escape(title) if title else ""
+
+    bg_top, bg_bottom, accent = THEMES.get(theme, THEMES["emerald"])
+    total_len = len(text) + len(title)
+    font_size = 50 if total_len < 220 else (42 if total_len < 450 else 34)
+
+    badge_html = f'<div class="badge">{escaped_topic}</div>' if escaped_topic else ""
+    title_html = f'<div class="title">{escaped_title}</div>' if escaped_title else ""
 
     html_content = f"""<!DOCTYPE html>
 <html lang="bn">
@@ -41,7 +66,7 @@ def _render_with_browser(text: str, output_path: str, width: int, height: int, b
     font-family: "Nirmala UI", "Noto Sans Bengali", "Lohit Bengali", "SolaimanLipi", sans-serif;
   }}
   body {{
-    background: linear-gradient(160deg, #0f172a 0%, #1e293b 50%, #0f172a 100%);
+    background: linear-gradient(160deg, {bg_top} 0%, {bg_bottom} 70%);
     display: flex;
     align-items: center;
     justify-content: center;
@@ -49,11 +74,30 @@ def _render_with_browser(text: str, output_path: str, width: int, height: int, b
   }}
   .card {{
     width: 100%;
-    background: rgba(255, 255, 255, 0.96);
-    border-radius: 36px;
-    padding: 64px 52px;
-    box-shadow: 0 24px 60px rgba(0, 0, 0, 0.45);
-    border-top: 12px solid #10b981;
+    background: rgba(255, 255, 255, 0.97);
+    border-radius: 38px;
+    padding: 58px 52px;
+    box-shadow: 0 28px 70px rgba(0, 0, 0, 0.48);
+    border-top: 14px solid {accent};
+  }}
+  .badge {{
+    display: inline-block;
+    background: {accent};
+    color: #ffffff;
+    font-size: 32px;
+    font-weight: 700;
+    padding: 10px 26px;
+    border-radius: 999px;
+    margin-bottom: 26px;
+  }}
+  .title {{
+    color: {bg_top};
+    font-size: 54px;
+    font-weight: 800;
+    line-height: 1.3;
+    margin-bottom: 28px;
+    border-bottom: 3px solid #e2e8f0;
+    padding-bottom: 20px;
   }}
   .text {{
     color: #0f172a;
@@ -67,7 +111,9 @@ def _render_with_browser(text: str, output_path: str, width: int, height: int, b
 </head>
 <body>
   <div class="card">
-    <div class="text">{escaped}</div>
+    {badge_html}
+    {title_html}
+    <div class="text">{escaped_text}</div>
   </div>
 </body>
 </html>"""
@@ -141,15 +187,23 @@ def _render_with_pillow(text: str, output_path: str, width: int, height: int) ->
     img.save(output_path)
 
 
-def generate_bangla_slide(text: str, output_path: str, width: int = 1080, height: int = 1920) -> str:
+def generate_bangla_slide(
+    text: str,
+    output_path: str,
+    width: int = 1080,
+    height: int = 1920,
+    topic: str = "",
+    title: str = "",
+    theme: str = "emerald",
+) -> str:
     """
-    বাংলা টেক্সটসহ মোবাইল-ফ্রেন্ডলি (9:16) স্লাইড ইমেজ তৈরি করে।
-    উইন্ডোজে Edge বা লিনাক্সে Chromium headless দিয়ে নিখুঁত বাংলা রেন্ডারিং করে, না থাকলে Pillow ব্যবহার করে।
+    বাংলা টেক্সটসহ মোবাইল-ফ্রেন্ডলি (9:16) আকর্ষণীয় স্লাইড ইমেজ তৈরি করে।
     """
     os.makedirs(os.path.dirname(output_path) or ".", exist_ok=True)
     browser_path = _find_browser()
-    if browser_path and _render_with_browser(text, output_path, width, height, browser_path):
+    if browser_path and _render_with_browser(text, output_path, width, height, browser_path, topic, title, theme):
         return output_path
 
-    _render_with_pillow(text, output_path, width, height)
+    combined = f"{title}\n\n{text}".strip() if title else text
+    _render_with_pillow(combined, output_path, width, height)
     return output_path
