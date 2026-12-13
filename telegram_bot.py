@@ -1,9 +1,11 @@
+import asyncio
 import logging
 import os
 from telegram import Update
-from telegram.ext import Application, MessageHandler, filters, ContextTypes
+from telegram.ext import Application, CommandHandler, MessageHandler, filters, ContextTypes
+from telegram.request import HTTPXRequest
 
-from nvidia_client import nvidia_tts
+from tts_client import bangla_tts_async
 from slide_generator import generate_bangla_slide
 from video_maker import make_video
 
@@ -13,43 +15,82 @@ logging.basicConfig(
 logger = logging.getLogger(__name__)
 
 OUTPUT_DIR = os.getenv("OUTPUT_DIR", "./output")
+SLIDE_WIDTH = int(os.getenv("SLIDE_WIDTH", "1080"))
+SLIDE_HEIGHT = int(os.getenv("SLIDE_HEIGHT", "1920"))
 os.makedirs(OUTPUT_DIR, exist_ok=True)
 
 
-async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    user_text = update.message.text
-    chat_id = update.effective_chat.id
+async def start_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    await update.message.reply_text(
+        "স্বাগতম! আমাকে যেকোনো বাংলা লেখা পাঠান—আমি সেটি দিয়ে মোবাইল-ফ্রেন্ডলি বাংলা স্লাইড ও ভয়েসওভারসহ ভিডিও বানিয়ে পাঠাবো।"
+    )
 
-    await update.message.reply_text("আপনার বাংগলা টেক্সট পেলাম। ভিডিও তৈরি করছি, দয়া করে অপেক্ষা করুন...")
+
+async def create_and_send_video(chat_id: int, message_id: int, text: str, context: ContextTypes.DEFAULT_TYPE):
+    """ব্যাকগ্রাউন্ডে ভিডিও তৈরি করে টেলিগ্রামে পাঠায় (ইভেন্ট লুপ ব্লক না করে)।"""
+    prefix = f"{chat_id}_{message_id}"
+    slide_path = os.path.join(OUTPUT_DIR, f"slide_{prefix}.png")
+    audio_path = os.path.join(OUTPUT_DIR, f"voice_{prefix}.mp3")
+    video_path = os.path.join(OUTPUT_DIR, f"video_{prefix}.mp4")
 
     try:
-        # ১. স্লাইড তৈরি
-        slide_path = os.path.join(OUTPUT_DIR, f"slide_{chat_id}.png")
-        generate_bangla_slide(user_text, slide_path)
+        # ১. স্লাইড তৈরি (আলাদা থ্রেডে)
+        await asyncio.to_thread(generate_bangla_slide, text, slide_path, SLIDE_WIDTH, SLIDE_HEIGHT)
 
-        # ২. NVIDIA NIM দিয়ে বাংগলা ভয়েসওভার
-        audio_path = os.path.join(OUTPUT_DIR, f"voice_{chat_id}.mp3")
-        nvidia_tts(user_text, audio_path, language="bn")
+        # ২. edge-tts দিয়ে বাংলা ভয়েসওভার (অ্যাসিঙ্ক, সম্পূর্ণ ফ্রি)
+        await bangla_tts_async(text, audio_path)
 
-        # ৩. ভিডিও বানানো
-        video_path = os.path.join(OUTPUT_DIR, f"video_{chat_id}.mp4")
-        make_video(slide_path, audio_path, video_path)
+        # ৩. ভিডিও বানানো (আলাদা থ্রেডে)
+        await asyncio.to_thread(make_video, slide_path, audio_path, video_path)
 
         # ৪. টেলিগ্রামে ভিডিও পাঠানো
         with open(video_path, "rb") as video_file:
             await context.bot.send_video(
                 chat_id=chat_id,
                 video=video_file,
-                caption="আপনার বাংগলা ভিডিও তৈরি হলো! 🎬",
+                width=SLIDE_WIDTH,
+                height=SLIDE_HEIGHT,
+                supports_streaming=True,
+                caption="আপনার বাংলা ভিডিও তৈরি হলো! 🎬",
+                read_timeout=120,
+                write_timeout=120,
+                connect_timeout=60,
+                pool_timeout=60,
             )
-
     except Exception as e:
-        logger.error(f"Error: {e}")
-        await update.message.reply_text(f"দুঃখিত, ভিডিও তৈরি করতে সমস্যা হয়েছে: {e}")
+        logger.exception("Video creation error")
+        await context.bot.send_message(
+            chat_id=chat_id,
+            text=f"দুঃখিত, ভিডিও তৈরি করতে সমস্যা হয়েছে: {e}",
+        )
+    finally:
+        for path in (slide_path, audio_path, video_path):
+            if os.path.exists(path):
+                try:
+                    os.remove(path)
+                except OSError:
+                    pass
+
+
+async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    user_text = update.message.text
+    chat_id = update.effective_chat.id
+    message_id = update.message.message_id
+
+    await update.message.reply_text("আপনার বাংলা টেক্সট পেলাম। ভিডিও তৈরি করছি, দয়া করে অপেক্ষা করুন...")
+    asyncio.create_task(create_and_send_video(chat_id, message_id, user_text, context))
 
 
 def run_bot(token: str):
-    app = Application.builder().token(token).build()
+    request = HTTPXRequest(
+        connection_pool_size=8,
+        read_timeout=60,
+        write_timeout=60,
+        connect_timeout=60,
+        pool_timeout=60,
+    )
+    app = Application.builder().token(token).request(request).build()
+    app.add_handler(CommandHandler("start", start_command))
     app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, handle_message))
     logger.info("Bot শুরু হয়েছে...")
     app.run_polling()
