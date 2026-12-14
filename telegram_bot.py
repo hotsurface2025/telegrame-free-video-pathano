@@ -37,6 +37,7 @@ async def create_and_send_video(chat_id: int, message_id: int, text: str, contex
     try:
         # ১. টপিক অনুযায়ী আকর্ষণীয় স্লাইড টেক্সট, ভয়েস স্ক্রিপ্ট ও প্রম্পট তৈরি
         content = await asyncio.to_thread(prepare_video_content, text)
+        logger.info("Pipeline: %s | Topic: %s", content.get("pipeline"), content.get("topic"))
 
         # ২. স্লাইড ও বাংলা ভয়েসওভার একসাথে (প্যারালালে) তৈরি
         await asyncio.gather(
