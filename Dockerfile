@@ -2,7 +2,7 @@ FROM python:3.12-slim
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
     ffmpeg \
-    chromium \
+    librsvg2-bin \
     fonts-noto-core \
     fonts-beng \
     && rm -rf /var/lib/apt/lists/*

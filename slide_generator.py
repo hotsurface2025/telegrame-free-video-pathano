@@ -10,18 +10,106 @@ WINDOWS_EDGE_CANDIDATES = [
     r"C:\Program Files\Microsoft\Edge\Application\msedge.exe",
 ]
 
-LINUX_BROWSER_NAMES = ["chromium", "chromium-browser", "google-chrome", "msedge"]
-
 
 def _find_browser() -> str | None:
     for path in WINDOWS_EDGE_CANDIDATES:
         if os.path.exists(path):
             return path
-    for name in LINUX_BROWSER_NAMES:
-        found = shutil.which(name)
-        if found:
-            return found
     return None
+
+
+def _find_rsvg() -> str | None:
+    return shutil.which("rsvg-convert")
+
+
+def _wrap_text(text: str, max_chars: int) -> list[str]:
+    lines: list[str] = []
+    for paragraph in (text or "").splitlines() or [""]:
+        words = paragraph.split()
+        if not words:
+            continue
+        current = ""
+        for word in words:
+            candidate = f"{current} {word}".strip()
+            if len(candidate) <= max_chars:
+                current = candidate
+            else:
+                if current:
+                    lines.append(current)
+                current = word
+        if current:
+            lines.append(current)
+    return lines or [""]
+
+
+def _svg_tspans(lines: list[str], x: int, start_y: int, line_height: int) -> str:
+    parts = []
+    for i, line in enumerate(lines):
+        dy = "0" if i == 0 else str(line_height)
+        parts.append(f'<tspan x="{x}" dy="{dy}">{html.escape(line)}</tspan>')
+    return "".join(parts)
+
+
+def _svg_shell(width: int, height: int, inner_svg: str) -> str:
+    brand_header = html.escape(os.getenv("BRAND_HEADER", "www.examwarriors.online"))
+    footer_label = html.escape(os.getenv("BRAND_FOOTER_LABEL", "Instant Update Telegram Link:"))
+    footer_link = html.escape(os.getenv("BRAND_FOOTER_LINK", "https://t.me/examwarriors_online"))
+    font_stack = "'Noto Sans Bengali', 'Lohit Bengali', 'Nirmala UI', sans-serif"
+
+    return f"""<svg xmlns="http://www.w3.org/2000/svg" width="{width}" height="{height}" viewBox="0 0 {width} {height}">
+  <defs>
+    <linearGradient id="bgGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#06182c"/>
+      <stop offset="50%" stop-color="#0b2d45"/>
+      <stop offset="100%" stop-color="#07192d"/>
+    </linearGradient>
+    <linearGradient id="goldGrad" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#c59b38"/>
+      <stop offset="50%" stop-color="#e0bd63"/>
+      <stop offset="100%" stop-color="#c59b38"/>
+    </linearGradient>
+    <linearGradient id="greenGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#10b981"/>
+      <stop offset="100%" stop-color="#059669"/>
+    </linearGradient>
+    <pattern id="diagGrid" width="160" height="160" patternUnits="userSpaceOnUse">
+      <path d="M0 160 L160 0 M-40 40 L40 -40 M120 200 L200 120" stroke="#d4af37" stroke-opacity="0.13" stroke-width="1.5"/>
+    </pattern>
+  </defs>
+
+  <rect width="{width}" height="{height}" fill="url(#bgGrad)"/>
+  <rect width="{width}" height="{height}" fill="url(#diagGrid)"/>
+
+  <!-- Top Header -->
+  <rect x="0" y="76" width="{width}" height="106" fill="#07172c" fill-opacity="0.93"/>
+  <line x1="0" y1="76" x2="{width}" y2="76" stroke="#d4af37" stroke-opacity="0.55" stroke-width="2"/>
+  <line x1="0" y1="182" x2="{width}" y2="182" stroke="#d4af37" stroke-opacity="0.55" stroke-width="2"/>
+  <text x="{width // 2}" y="144" text-anchor="middle" fill="#ffffff" font-family="{font_stack}" font-size="44" font-weight="bold">{brand_header}</text>
+
+  {inner_svg}
+
+  <!-- Bottom Footer -->
+  <rect x="0" y="1675" width="{width}" height="74" fill="url(#goldGrad)"/>
+  <text x="{width // 2}" y="1725" text-anchor="middle" fill="#ffffff" font-family="{font_stack}" font-size="34" font-weight="bold">{footer_label}</text>
+  <rect x="0" y="1749" width="{width}" height="92" fill="#07172c" fill-opacity="0.96"/>
+  <line x1="0" y1="1841" x2="{width}" y2="1841" stroke="#d4af37" stroke-opacity="0.55" stroke-width="2"/>
+  <text x="{width // 2}" y="1808" text-anchor="middle" fill="#ffffff" font-family="{font_stack}" font-size="36" font-weight="bold">{footer_link}</text>
+</svg>"""
+
+
+def _render_svg_to_png(svg_content: str, output_path: str, width: int, height: int, rsvg_path: str) -> bool:
+    with tempfile.NamedTemporaryFile("w", suffix=".svg", encoding="utf-8", delete=False) as tmp:
+        tmp.write(svg_content)
+        svg_path = tmp.name
+
+    try:
+        abs_out = os.path.abspath(output_path)
+        cmd = [rsvg_path, "-w", str(width), "-h", str(height), svg_path, "-o", abs_out]
+        result = subprocess.run(cmd, capture_output=True, text=True, timeout=15)
+        return result.returncode == 0 and os.path.exists(abs_out) and os.path.getsize(abs_out) > 0
+    finally:
+        if os.path.exists(svg_path):
+            os.remove(svg_path)
 
 
 def _base_page_shell(width: int, height: int, inner_html: str) -> str:
@@ -258,25 +346,7 @@ def _render_with_pillow(text: str, output_path: str, width: int, height: int) ->
     font_path = next((p for p in font_candidates if os.path.exists(p)), None)
     font = ImageFont.truetype(font_path, size=48) if font_path else ImageFont.load_default()
 
-    lines = []
-    for paragraph in text.splitlines() or [""]:
-        words = paragraph.split()
-        if not words:
-            lines.append("")
-            continue
-        current = ""
-        for word in words:
-            test = f"{current} {word}".strip()
-            bbox = draw.textbbox((0, 0), test, font=font)
-            if bbox[2] - bbox[0] < width - 120:
-                current = test
-            else:
-                if current:
-                    lines.append(current)
-                current = word
-        if current:
-            lines.append(current)
-
+    lines = _wrap_text(text, 30)
     line_height = 72
     total_height = len(lines) * line_height
     y = max(120, (height - total_height) // 2)
@@ -298,8 +368,51 @@ def generate_mcq_slide(
 ) -> str:
     """MCQ ফরম্যাটের 9:16 মোবাইল স্লাইড তৈরি করে (প্রশ্ন ও ৪টি অপশন কার্ডসহ)।"""
     os.makedirs(os.path.dirname(output_path) or ".", exist_ok=True)
-    browser_path = _find_browser()
+    font_stack = "'Noto Sans Bengali', 'Lohit Bengali', 'Nirmala UI', sans-serif"
 
+    rsvg_path = _find_rsvg()
+    if rsvg_path:
+        q_lines = _wrap_text(question, 26)[:5]
+        q_tspans = _svg_tspans(q_lines, 268, 430, 56)
+
+        opts_svg = []
+        opt_y = 660
+        for idx, opt in enumerate(options[:4]):
+            if not opt:
+                continue
+            is_correct = highlight_index is not None and idx == highlight_index
+            fill = "url(#greenGrad)" if is_correct else "#f6eedc"
+            text_color = "#ffffff" if is_correct else "#0f172a"
+            stroke = ' stroke="#fde68a" stroke-width="5"' if is_correct else ""
+            opt_lines = _wrap_text(opt, 30)[:2]
+            text_y = opt_y + (64 if len(opt_lines) == 1 else 46)
+            tspans = _svg_tspans(opt_lines, 138, text_y, 44)
+            check_svg = (
+                f'<circle cx="910" cy="{opt_y + 52}" r="24" fill="#ffffff"/>'
+                f'<path d="M899 {opt_y + 52} l8 9 l15 -17" stroke="#059669" stroke-width="5" fill="none" stroke-linecap="round" stroke-linejoin="round"/>'
+                if is_correct else ""
+            )
+            opts_svg.append(
+                f'<rect x="104" y="{opt_y}" width="872" height="106" rx="22" fill="{fill}"{stroke}/>'
+                f'<text x="138" y="{text_y}" fill="{text_color}" font-family="{font_stack}" font-size="36" font-weight="bold">{tspans}</text>'
+                f'{check_svg}'
+            )
+            opt_y += 134
+
+        inner_svg = f"""
+        <rect x="56" y="310" width="968" height="1140" rx="34" fill="#081c34" fill-opacity="0.88" stroke="#d4af37" stroke-opacity="0.65" stroke-width="3"/>
+        <rect x="104" y="365" width="132" height="132" rx="22" fill="#0d2a49" stroke="#d4af37" stroke-opacity="0.7" stroke-width="2.5"/>
+        <!-- Vector Trophy -->
+        <path d="M146 398 h48 v30 c0 16 -10 28 -24 31 v14 h18 v10 h-36 v-10 h18 v-14 c-14 -3 -24 -15 -24 -31 z" fill="#f5c542"/>
+        <path d="M146 406 h-12 c0 16 6 24 12 24 M194 406 h12 c0 16 -6 24 -12 24" stroke="#f5c542" stroke-width="4" fill="none"/>
+        <text x="268" y="430" fill="#ffffff" font-family="{font_stack}" font-size="44" font-weight="bold">{q_tspans}</text>
+        {''.join(opts_svg)}
+        """
+        svg_content = _svg_shell(width, height, inner_svg)
+        if _render_svg_to_png(svg_content, output_path, width, height, rsvg_path):
+            return output_path
+
+    browser_path = _find_browser()
     if browser_path:
         q_html = html.escape(question)
         opts_html = []
@@ -341,8 +454,33 @@ def generate_info_slide(
 ) -> str:
     """তথ্যভিত্তিক ভিডিওর জন্য প্রতি স্ক্রিনে একটি করে পয়েন্ট/তথ্য রেন্ডার করে।"""
     os.makedirs(os.path.dirname(output_path) or ".", exist_ok=True)
-    browser_path = _find_browser()
+    font_stack = "'Noto Sans Bengali', 'Lohit Bengali', 'Nirmala UI', sans-serif"
 
+    rsvg_path = _find_rsvg()
+    if rsvg_path:
+        badge_text = html.escape(topic or "তথ্য")
+        counter_text = f"{slide_num} / {total_slides}" if total_slides > 1 else ""
+        h_lines = _wrap_text(heading, 24)[:2]
+        h_tspans = _svg_tspans(h_lines, 108, 520, 62)
+
+        p_lines = _wrap_text(point, 26)[:7]
+        p_tspans = _svg_tspans(p_lines, 140, 770, 64)
+
+        inner_svg = f"""
+        <rect x="56" y="340" width="968" height="1060" rx="34" fill="#081c34" fill-opacity="0.88" stroke="#d4af37" stroke-opacity="0.65" stroke-width="3"/>
+        <rect x="108" y="395" width="320" height="58" rx="29" fill="url(#goldGrad)"/>
+        <text x="268" y="435" text-anchor="middle" fill="#07182c" font-family="{font_stack}" font-size="30" font-weight="bold">{badge_text}</text>
+        <text x="968" y="435" text-anchor="end" fill="#e2e8f0" font-family="{font_stack}" font-size="32" font-weight="bold">{counter_text}</text>
+        <text x="108" y="520" fill="#fde68a" font-family="{font_stack}" font-size="48" font-weight="bold">{h_tspans}</text>
+        <line x1="108" y1="640" x2="972" y2="640" stroke="#d4af37" stroke-opacity="0.35" stroke-width="2"/>
+        <rect x="104" y="685" width="872" height="560" rx="26" fill="#f6eedc"/>
+        <text x="140" y="770" fill="#0f172a" font-family="{font_stack}" font-size="44" font-weight="bold">{p_tspans}</text>
+        """
+        svg_content = _svg_shell(width, height, inner_svg)
+        if _render_svg_to_png(svg_content, output_path, width, height, rsvg_path):
+            return output_path
+
+    browser_path = _find_browser()
     if browser_path:
         badge_text = html.escape(topic or "তথ্য")
         counter_text = f"{slide_num} / {total_slides}" if total_slides > 1 else ""
