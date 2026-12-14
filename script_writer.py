@@ -3,31 +3,61 @@ import os
 import re
 import requests
 
-GEMINI_PROMPT_BUILDER = """You are a senior Bengali content planner.
-Analyze the user's Telegram input (which may be a rough topic, facts, MCQ, or duration request in Bengali, Banglish, or English).
+GEMINI_PROMPT_BUILDER = """You are a senior Bengali short-video content planner.
+Analyze the user's Telegram input (Bengali, Banglish, or English). Determine whether the input is:
+1. "mcq" (a multiple-choice question, quiz, or question with options/answer), OR
+2. "info" (general facts, topic explanation, news, history, science, or requested duration video).
+
 Return ONLY valid JSON with:
 {
-  "nvidia_prompt": "A clear, detailed instruction prompt in English + Bengali key points for the NVIDIA script model to generate a 9:16 Bengali short-video slide, natural Bengali voiceover narration, and visual background prompt based accurately on the user's info and any requested duration.",
-  "topic": "Short 1-3 word Bengali category badge (e.g. সাধারণ জ্ঞান, বিজ্ঞান, ইতিহাস, প্রযুক্তি, অনুপ্রেরণা)",
-  "title": "Catchy short Bengali headline (max 10 words)",
-  "slide_text": "Accurate, well-formatted Bengali text for a 9:16 mobile slide. Preserve MCQ options if the input is an MCQ.",
-  "voice_text": "Natural, smooth Bengali voiceover script for TTS (avoid symbols like *, #, /).",
-  "theme": "One of: emerald, blue, purple, amber, rose",
-  "video_prompt": "Vivid English visual prompt describing a cinematic 9:16 background matching this topic (no text in image)."
+  "mode": "mcq" or "info",
+  "nvidia_prompt": "Detailed instruction prompt in English + Bengali key facts for the NVIDIA model. If mode is 'mcq', instruct NVIDIA to format a crisp Bengali MCQ with 4 options, correct_index (0-3), a question_voice script, and an answer_voice script. If mode is 'info', instruct NVIDIA to break the topic into 3 to 5 concise screens with ONLY ONE fact/point per screen and one short Bengali narration per screen (matching any requested duration).",
+  "topic": "Short 1-3 word Bengali category badge",
+  "question": "If mcq: Bengali question text",
+  "options": ["Option 1", "Option 2", "Option 3", "Option 4"],
+  "correct_index": 0,
+  "question_voice": "If mcq: natural Bengali narration reading the question and options",
+  "answer_voice": "If mcq: natural Bengali narration revealing the correct answer",
+  "slides": [
+    {"heading": "Short heading", "point": "Single clear Bengali fact for one screen", "voice": "Natural Bengali narration for this screen"}
+  ],
+  "video_prompt": "Vivid English visual prompt matching this topic (no text)"
 }
 Return ONLY the JSON object."""
 
 NVIDIA_SYSTEM_PROMPT = """You are an expert Bengali short-video scriptwriter.
-Using the prepared brief/prompt from Gemini and the original user input, produce the final polished Bengali short-video output as ONLY valid JSON:
+Follow the Gemini Prepared Prompt and Original User Info to produce ONLY valid JSON in ONE of these two exact formats:
+
+FORMAT A (when mode is "mcq"):
 {
+  "mode": "mcq",
   "topic": "Short 1-3 word Bengali category badge",
-  "title": "Catchy short Bengali headline (max 10 words, pure Bengali script)",
-  "slide_text": "Attractive, well-structured Bengali text for a 9:16 mobile slide (use clean line breaks, pure Bengali script and Bengali digits where natural, keep MCQ options intact if present).",
-  "voice_text": "Natural, fluent, 100% pure Bengali voiceover script for TTS (no English words unless it is a proper noun, no markdown symbols like *, #, /; match requested duration ~2 words/sec).",
-  "theme": "One of: emerald, blue, purple, amber, rose",
-  "video_prompt": "Refined English visual prompt for a cinematic 9:16 background (no text in image)."
+  "question": "Clear Bengali question in pure Bengali script",
+  "options": ["Option A text", "Option B text", "Option C text", "Option D text"],
+  "correct_index": 0,
+  "question_voice": "Natural pure Bengali voiceover reading the question and 4 options smoothly (no symbols like *, #, /)",
+  "answer_voice": "Natural pure Bengali voiceover announcing the correct option and 1 short line explaining why",
+  "video_prompt": "Concise English cinematic background prompt (no text)"
 }
-Return ONLY the JSON object."""
+
+FORMAT B (when mode is "info" - strictly ONE fact/point per screen):
+{
+  "mode": "info",
+  "topic": "Short 1-3 word Bengali category badge",
+  "slides": [
+    {
+      "heading": "Short Bengali heading (2-5 words)",
+      "point": "ONLY ONE concise Bengali fact/point for this screen (max 25 words, pure Bengali script and Bengali digits)",
+      "voice": "Natural pure Bengali voiceover explaining this single point (no symbols like *, #, /)"
+    }
+  ],
+  "video_prompt": "Concise English cinematic background prompt (no text)"
+}
+
+Rules:
+- Use 100% pure, natural Bengali script and Bengali digits (০-৯) where appropriate; avoid mixing random English words when a Bengali word exists.
+- In "info" mode, generate 3 to 5 slides (never put multiple separate facts on one slide — strictly 1 point per screen).
+- Return ONLY the JSON object."""
 
 GEMINI_MODELS = ["gemini-3.1-flash-lite", "gemini-flash-lite-latest", "gemini-3-flash-preview"]
 
@@ -52,7 +82,7 @@ def _call_gemini(user_text: str) -> dict | None:
         return None
     payload = {
         "contents": [{"parts": [{"text": f"{GEMINI_PROMPT_BUILDER}\n\nUser input:\n{user_text}"}]}],
-        "generationConfig": {"responseMimeType": "application/json", "temperature": 0.5},
+        "generationConfig": {"responseMimeType": "application/json", "temperature": 0.4},
     }
     for model in GEMINI_MODELS:
         try:
@@ -86,7 +116,7 @@ def _call_nvidia(prompt_for_nvidia: str) -> dict | None:
             {"role": "user", "content": prompt_for_nvidia},
         ],
         "temperature": 0.4,
-        "max_tokens": 1000,
+        "max_tokens": 1400,
         "chat_template_kwargs": {"enable_thinking": False},
     }
     resp = requests.post(url, headers=headers, json=payload, timeout=30)
@@ -95,11 +125,67 @@ def _call_nvidia(prompt_for_nvidia: str) -> dict | None:
     return _extract_json(text)
 
 
+def _is_valid_content(data: dict | None) -> bool:
+    if not isinstance(data, dict):
+        return False
+    mode = data.get("mode")
+    if mode == "mcq":
+        opts = data.get("options")
+        return bool(data.get("question") and isinstance(opts, list) and len(opts) >= 2 and data.get("question_voice"))
+    if mode == "info":
+        slides = data.get("slides")
+        return bool(isinstance(slides, list) and len(slides) >= 1 and all(s.get("point") and s.get("voice") for s in slides))
+    return False
+
+
+def _normalize(data: dict, used_pipeline: str) -> dict:
+    mode = data.get("mode")
+    topic = str(data.get("topic") or "সাধারণ জ্ঞান").strip()
+    video_prompt = str(data.get("video_prompt") or "").strip()
+
+    if mode == "mcq":
+        options = [str(o).strip() for o in data.get("options", [])[:4]]
+        while len(options) < 4:
+            options.append("")
+        try:
+            correct_idx = int(data.get("correct_index", 0))
+        except (TypeError, ValueError):
+            correct_idx = 0
+        correct_idx = max(0, min(correct_idx, len(options) - 1))
+
+        return {
+            "mode": "mcq",
+            "topic": topic,
+            "question": str(data.get("question") or "").strip(),
+            "options": options,
+            "correct_index": correct_idx,
+            "question_voice": str(data.get("question_voice") or "").strip(),
+            "answer_voice": str(data.get("answer_voice") or f"সঠিক উত্তর হলো {options[correct_idx]}").strip(),
+            "video_prompt": video_prompt,
+            "pipeline": used_pipeline,
+        }
+
+    slides = []
+    for item in data.get("slides", [])[:6]:
+        point = str(item.get("point") or "").strip()
+        voice = str(item.get("voice") or point).strip()
+        heading = str(item.get("heading") or topic).strip()
+        if point:
+            slides.append({"heading": heading, "point": point, "voice": voice})
+
+    return {
+        "mode": "info",
+        "topic": topic,
+        "slides": slides,
+        "video_prompt": video_prompt,
+        "pipeline": used_pipeline,
+    }
+
+
 def prepare_video_content(user_text: str) -> dict:
     """
-    ১. প্রথমে Gemini দিয়ে ইউজারের ইনফরমেশন বিশ্লেষণ করে NVIDIA-র জন্য প্রম্পট সাজায়।
-    ২. এরপর সেই প্রম্পট NVIDIA NIM-কে পাঠিয়ে চূড়ান্ত বাংলা স্লাইড, ভয়েস স্ক্রিপ্ট ও প্রম্পট তৈরি করে।
-    যেকোনো একটি API না থাকলে বা ব্যর্থ হলে অন্যটি বা মূল টেক্সটে ফলব্যাক করে।
+    ১. Gemini দিয়ে ইউজারের ইনফো বিশ্লেষণ করে NVIDIA-র জন্য প্রম্পট সাজায়।
+    ২. NVIDIA সেই প্রম্পট অনুযায়ী MCQ বা এক-স্ক্রিন-এক-তথ্য (multi-slide) ফরম্যাট তৈরি করে।
     """
     gemini_data = _call_gemini(user_text)
 
@@ -107,6 +193,7 @@ def prepare_video_content(user_text: str) -> dict:
     try:
         if gemini_data and gemini_data.get("nvidia_prompt"):
             combined_brief = (
+                f"Mode: {gemini_data.get('mode', 'info')}\n"
                 f"Gemini Prepared Prompt:\n{gemini_data['nvidia_prompt']}\n\n"
                 f"Original User Info:\n{user_text}"
             )
@@ -116,37 +203,17 @@ def prepare_video_content(user_text: str) -> dict:
     except Exception:
         nvidia_data = None
 
-    data = None
-    if nvidia_data and nvidia_data.get("slide_text") and nvidia_data.get("voice_text"):
-        data = nvidia_data
-        used_pipeline = "gemini+nvidia" if gemini_data else "nvidia"
-    elif gemini_data and gemini_data.get("slide_text") and gemini_data.get("voice_text"):
-        data = gemini_data
-        used_pipeline = "gemini"
-    else:
-        used_pipeline = "fallback"
+    if _is_valid_content(nvidia_data):
+        used = "gemini+nvidia" if gemini_data else "nvidia"
+        return _normalize(nvidia_data, used)
 
-    if not data:
-        return {
-            "topic": "তথ্য",
-            "title": "",
-            "slide_text": user_text,
-            "voice_text": user_text,
-            "theme": "emerald",
-            "video_prompt": "",
-            "pipeline": used_pipeline,
-        }
-
-    theme = data.get("theme", "emerald")
-    if theme not in ("emerald", "blue", "purple", "amber", "rose"):
-        theme = "emerald"
+    if _is_valid_content(gemini_data):
+        return _normalize(gemini_data, "gemini")
 
     return {
-        "topic": str(data.get("topic") or "তথ্য").strip(),
-        "title": str(data.get("title") or "").strip(),
-        "slide_text": str(data.get("slide_text") or user_text).strip(),
-        "voice_text": str(data.get("voice_text") or user_text).strip(),
-        "theme": theme,
-        "video_prompt": str(data.get("video_prompt") or "").strip(),
-        "pipeline": used_pipeline,
+        "mode": "info",
+        "topic": "তথ্য",
+        "slides": [{"heading": "গুরুত্বপূর্ণ তথ্য", "point": user_text.strip(), "voice": user_text.strip()}],
+        "video_prompt": "",
+        "pipeline": "fallback",
     }
