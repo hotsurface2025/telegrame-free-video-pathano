@@ -497,7 +497,7 @@ def render_mcq_assets(
             return True
         return _render_svg(opts_sheet_svg, opts_sheet_path, width, opts_sheet_h, True)
 
-    with ThreadPoolExecutor(max_workers=3) as pool:
+    with ThreadPoolExecutor(max_workers=2) as pool:
         f_base = pool.submit(_ensure_base)
         f_q = pool.submit(_render_q_layer)
         f_opts = pool.submit(_render_opts_layer)

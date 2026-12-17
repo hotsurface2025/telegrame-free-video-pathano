@@ -1,5 +1,6 @@
 import asyncio
 import os
+import weakref
 import edge_tts
 
 # উপলব্ধ ভয়েস:
@@ -9,7 +10,16 @@ DEFAULT_BANGLA_VOICE = os.getenv("BANGLA_VOICE", "bn-BD-PradeepNeural")
 DEFAULT_ENGLISH_VOICE = os.getenv("ENGLISH_VOICE", "en-IN-PrabhatNeural")
 DEFAULT_TTS_RATE = os.getenv("TTS_RATE", "+5%")
 
-_TTS_SEMAPHORE = asyncio.Semaphore(4)
+_LOOP_SEMAPHORES: "weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, asyncio.Semaphore]" = weakref.WeakKeyDictionary()
+
+
+def _get_semaphore() -> asyncio.Semaphore:
+    loop = asyncio.get_running_loop()
+    sem = _LOOP_SEMAPHORES.get(loop)
+    if sem is None:
+        sem = asyncio.Semaphore(4)
+        _LOOP_SEMAPHORES[loop] = sem
+    return sem
 
 
 def resolve_voice(language: str = "en", voice: str | None = None) -> str:
@@ -36,11 +46,11 @@ async def tts_async(
     selected_voice = resolve_voice(language, voice)
 
     last_err: Exception | None = None
-    async with _TTS_SEMAPHORE:
+    async with _get_semaphore():
         for attempt in range(2):
             try:
                 communicate = edge_tts.Communicate(clean_text, selected_voice, rate=rate)
-                await communicate.save(output_path)
+                await asyncio.wait_for(communicate.save(output_path), timeout=25)
                 if os.path.exists(output_path) and os.path.getsize(output_path) > 0:
                     return output_path
                 raise RuntimeError("edge-tts খালি অডিও ফাইল তৈরি করেছে।")

@@ -28,6 +28,7 @@ HELP_TEXT = (
     "• `/mcq <topic বা প্রশ্ন>` — ইংরেজি MCQ রিল তৈরি\n"
     "• `/mcqbn <topic বা প্রশ্ন>` — বাংলা MCQ রিল তৈরি\n"
     "• `/info <topic>` — ইনফো স্লাইড রিল তৈরি\n"
+    "• `/ping` — বট অনলাইন আছে কিনা চেক\n"
     "• অথবা `.txt` ফাইলে MCQ লিখে পাঠান — মাল্টি-MCQ রিল তৈরি হবে!"
 )
 
@@ -40,20 +41,36 @@ async def help_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
     await update.message.reply_text(HELP_TEXT, parse_mode="Markdown")
 
 
+async def ping_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    await update.message.reply_text("✅ Exam Warriors MCQ Bot অনলাইন এবং প্রস্তুত!")
+
+
+async def _update_status(status_msg, text: str):
+    if not status_msg:
+        return
+    try:
+        await status_msg.edit_text(text)
+    except Exception:
+        pass
+
+
 async def create_and_send_video(
     chat_id: int,
     message_id: int,
     text: str,
     context: ContextTypes.DEFAULT_TYPE,
+    status_msg=None,
     language: str | None = None,
     force_mode: str | None = None,
 ):
-    """Gemini -> NVIDIA পাইপলাইন দিয়ে অ্যানিমেটেড MCQ বা Info রিল বানিয়ে টেলিগ্রামে পাঠায়।"""
+    """Gemini/NVIDIA পাইপলাইন দিয়ে অ্যানিমেটেড MCQ বা Info রিল বানিয়ে টেলিগ্রামে পাঠায়।"""
     prefix = f"{chat_id}_{message_id}"
     video_path = os.path.join(OUTPUT_DIR, f"video_{prefix}.mp4")
     temp_files: list[str] = [video_path]
+    stage = "১/৩ স্ক্রিপ্ট ও প্রশ্ন তৈরি"
 
     try:
+        await _update_status(status_msg, "⏳ ১/৩ প্রশ্ন ও স্ক্রিপ্ট সাজানো হচ্ছে...")
         content = await asyncio.to_thread(prepare_video_content, text, language, force_mode)
         lang = content.get("language", "en")
         logger.info(
@@ -66,6 +83,9 @@ async def create_and_send_video(
 
         if content["mode"] == "mcq":
             questions = content.get("questions") or []
+            stage = f"২/৩ ভয়েসওভার ও স্লাইড ({len(questions)}টি MCQ)"
+            await _update_status(status_msg, f"🎙️ ২/৩ ভয়েসওভার ও স্লাইড তৈরি হচ্ছে ({len(questions)}টি MCQ)...")
+
             tasks = []
             mcq_items_pending: list[dict] = []
 
@@ -119,6 +139,8 @@ async def create_and_send_video(
                     "ans_audio": item["ans_audio"],
                 })
 
+            stage = "৩/৩ অ্যানিমেটেড ভিডিও এনকোডিং"
+            await _update_status(status_msg, "🎬 ৩/৩ অ্যানিমেটেড ভিডিও রেন্ডার হচ্ছে...")
             await asyncio.to_thread(make_animated_mcq_video, mcq_items, video_path)
             q_count = len(questions)
             first_q = questions[0]["question"] if questions else ""
@@ -126,6 +148,9 @@ async def create_and_send_video(
         else:
             slides = content["slides"]
             total = len(slides)
+            stage = f"২/৩ ইনফো ভয়েসওভার ও স্লাইড ({total}টি)"
+            await _update_status(status_msg, f"🎙️ ২/৩ ভয়েসওভার ও স্লাইড তৈরি হচ্ছে ({total}টি)...")
+
             tasks = []
             segments: list[tuple[str, str]] = []
             for idx, item in enumerate(slides, start=1):
@@ -149,9 +174,13 @@ async def create_and_send_video(
                 ])
 
             await asyncio.gather(*tasks)
+            stage = "৩/৩ ইনফো ভিডিও এনকোডিং"
+            await _update_status(status_msg, "🎬 ৩/৩ ভিডিও রেন্ডার হচ্ছে...")
             await asyncio.to_thread(make_multi_slide_video, segments, video_path)
             caption = f"[{content['topic']}] {slides[0]['heading']}" if slides else "Your Exam Warriors Reel is ready! 🎬"
 
+        stage = "৪/৪ টেলিগ্রামে আপলোড"
+        await _update_status(status_msg, "📤 টেলিগ্রামে ভিডিও পাঠানো হচ্ছে...")
         with open(video_path, "rb") as video_file:
             await context.bot.send_video(
                 chat_id=chat_id,
@@ -165,12 +194,21 @@ async def create_and_send_video(
                 connect_timeout=60,
                 pool_timeout=60,
             )
+        if status_msg:
+            try:
+                await status_msg.delete()
+            except Exception:
+                pass
     except Exception as e:
-        logger.exception("Video creation error")
-        await context.bot.send_message(
-            chat_id=chat_id,
-            text=f"দুঃখিত, ভিডিও তৈরি করতে সমস্যা হয়েছে: {e}",
-        )
+        logger.exception("Video creation error at stage: %s", stage)
+        err_text = f"❌ দুঃখিত, [{stage}] ধাপে সমস্যা হয়েছে:\n{e}"
+        try:
+            if status_msg:
+                await status_msg.edit_text(err_text[:4000])
+            else:
+                await context.bot.send_message(chat_id=chat_id, text=err_text[:4000])
+        except Exception:
+            pass
     finally:
         for path in temp_files:
             if path and os.path.exists(path):
@@ -191,13 +229,14 @@ async def _dispatch_job(
     if not clean:
         await update.message.reply_text("দয়া করে একটি টপিক বা MCQ লিখুন। যেমন: `/mcq Pharma Quiz`", parse_mode="Markdown")
         return
-    await update.message.reply_text("আপনার রিকোয়েস্ট পেলাম! Exam Warriors স্টাইলে অ্যানিমেটেড রিল তৈরি করছি...")
+    status_msg = await update.message.reply_text("আপনার রিকোয়েস্ট পেলাম! Exam Warriors স্টাইলে অ্যানিমেটেড রিল তৈরি করছি...")
     asyncio.create_task(
         create_and_send_video(
             update.effective_chat.id,
             update.message.message_id,
             clean,
             context,
+            status_msg=status_msg,
             language=language,
             force_mode=force_mode,
         )
@@ -250,6 +289,7 @@ def run_bot(token: str):
     app = Application.builder().token(token).request(request).build()
     app.add_handler(CommandHandler("start", start_command))
     app.add_handler(CommandHandler("help", help_command))
+    app.add_handler(CommandHandler("ping", ping_command))
     app.add_handler(CommandHandler(["mcq", "mcqen"], mcq_command))
     app.add_handler(CommandHandler("mcqbn", mcq_bn_command))
     app.add_handler(CommandHandler("info", info_command))

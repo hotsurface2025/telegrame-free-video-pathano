@@ -1,4 +1,4 @@
-from concurrent.futures import ThreadPoolExecutor
+import gc
 import os
 import re
 import shutil
@@ -283,6 +283,10 @@ def _encode_animated_mcq_segment(
         hold_ans = max(0.15, d_ans + end_hold - box_dt * (box_steps - 1))
         _save_frame(final_boxed, hold_ans)
 
+        # Free Pillow image buffers before launching FFmpeg (prevents 512MB container OOM)
+        del base_img, q_sheet, opts_sheet, running_canvas, opt_crops, final_boxed
+        gc.collect()
+
         with open(frames_txt, "w", encoding="utf-8") as f:
             for f_path, dur in timeline:
                 abs_p = os.path.abspath(f_path).replace("\\", "/")
@@ -291,6 +295,7 @@ def _encode_animated_mcq_segment(
             last_abs = os.path.abspath(timeline[-1][0]).replace("\\", "/")
             f.write(f"file '{last_abs}'\n")
 
+        ff_threads = os.getenv("FFMPEG_THREADS", "2")
         cmd = [
             ffmpeg_exe,
             "-y",
@@ -300,6 +305,7 @@ def _encode_animated_mcq_segment(
             "-i", seg_audio,
             "-vf", "fps=20,format=yuv420p",
             "-c:v", "libx264",
+            "-threads", ff_threads,
             "-preset", "ultrafast",
             "-crf", "24",
             "-c:a", "copy",
@@ -351,21 +357,15 @@ def make_animated_mcq_video(
     seg_files: list[str] = [f"{output_path}.qseg_{idx}.mp4" for idx in range(len(mcq_items))]
     list_file = f"{output_path}.mcq_concat.txt"
     try:
-        with ThreadPoolExecutor(max_workers=min(2, len(mcq_items))) as pool:
-            futures = [
-                pool.submit(
-                    _encode_animated_mcq_segment,
-                    ffmpeg_exe,
-                    item,
-                    f"{output_path}.q{idx}",
-                    seg_files[idx],
-                    pause_sec,
-                    hold_sec,
-                )
-                for idx, item in enumerate(mcq_items)
-            ]
-            for fut in futures:
-                fut.result()
+        for idx, item in enumerate(mcq_items):
+            _encode_animated_mcq_segment(
+                ffmpeg_exe,
+                item,
+                f"{output_path}.q{idx}",
+                seg_files[idx],
+                pause_sec,
+                hold_sec,
+            )
 
         with open(list_file, "w", encoding="utf-8") as f:
             for seg in seg_files:
@@ -397,6 +397,7 @@ def make_animated_mcq_video(
 
 
 def _encode_segment(ffmpeg_exe: str, slide_path: str, audio_path: str, seg_path: str) -> None:
+    ff_threads = os.getenv("FFMPEG_THREADS", "2")
     cmd = [
         ffmpeg_exe,
         "-y",
@@ -405,6 +406,7 @@ def _encode_segment(ffmpeg_exe: str, slide_path: str, audio_path: str, seg_path:
         "-i", slide_path,
         "-i", audio_path,
         "-c:v", "libx264",
+        "-threads", ff_threads,
         "-tune", "stillimage",
         "-preset", "ultrafast",
         "-crf", "28",

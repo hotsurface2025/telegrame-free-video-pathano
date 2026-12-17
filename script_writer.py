@@ -10,14 +10,15 @@ BN_KEYS = ["ক", "খ", "গ", "ঘ"]
 LETTER_TO_INDEX = {
     "A": 0, "B": 1, "C": 2, "D": 3,
     "ক": 0, "খ": 1, "গ": 2, "ঘ": 3,
+    "অ": 0, "আ": 1, "ই": 2, "ঈ": 3,
     "1": 0, "2": 1, "3": 2, "4": 3,
 }
 
 
 def strip_option_prefix(text: str) -> str:
-    """Remove leading A., B), Option A:, ক., etc. from an option string."""
+    """Remove leading A., B), Option A:, ক., অ), etc. from an option string."""
     cleaned = str(text or "").strip()
-    cleaned = re.sub(r"^(?:option\s*)?[A-Dকখগঘ1-4]\s*[).:\-]\s*", "", cleaned, flags=re.IGNORECASE | re.UNICODE)
+    cleaned = re.sub(r"^(?:option\s*)?[A-Dকখগঘঅআইঈ1-4]\s*[).:\-]\s*", "", cleaned, flags=re.IGNORECASE | re.UNICODE)
     return cleaned.strip()
 
 
@@ -224,12 +225,12 @@ def _parse_raw_mcq_text(user_text: str, language: str) -> dict | None:
             if ans_m:
                 ans_raw = ans_m.group(1).strip()
                 continue
-            opt_m = re.match(r"^(?:option\s*)?([A-Dকখগঘ1-4])\s*[).:\-]\s*(.+)$", ln, flags=re.IGNORECASE)
+            opt_m = re.match(r"^(?:option\s*)?([A-Dকখগঘঅআইঈ1-4])\s*[).:\-]\s*(.+)$", ln, flags=re.IGNORECASE)
             if opt_m and len(opts) < 4:
                 opts.append(opt_m.group(2).strip())
                 continue
             if not opts:
-                cleaned_q = re.sub(r"^(?:Q(?:uestion)?\s*\d*[).:\-]\s*|\d+[).]\s*)", "", ln, flags=re.IGNORECASE)
+                cleaned_q = re.sub(r"^(?:Q(?:uestion)?\s*\d*[).:\-]\s*|[0-9০-৯]+[).]\s*)", "", ln, flags=re.IGNORECASE)
                 q_lines.append(cleaned_q)
 
         if q_lines and len(opts) >= 2:
@@ -238,7 +239,7 @@ def _parse_raw_mcq_text(user_text: str, language: str) -> dict | None:
                 opts.append("")
             correct_idx = 0
             if ans_raw:
-                prefix_m = re.match(r"^(?:option\s*)?([A-Dকখগঘ1-4])(?:\s*[).:\-]|$)", ans_raw, flags=re.IGNORECASE)
+                prefix_m = re.match(r"^(?:option\s*)?([A-Dকখগঘঅআইঈ1-4])(?:\s*[).:\-]|$)", ans_raw, flags=re.IGNORECASE)
                 if prefix_m:
                     key = prefix_m.group(1).upper()
                     correct_idx = LETTER_TO_INDEX.get(key, LETTER_TO_INDEX.get(prefix_m.group(1), 0))
