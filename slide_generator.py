@@ -113,7 +113,7 @@ def _render_svg_via_rsvg(svg_content: str, output_path: str, width: int, height:
     try:
         abs_out = os.path.abspath(output_path)
         cmd = [rsvg_path, "-w", str(width), "-h", str(height), svg_path, "-o", abs_out]
-        result = subprocess.run(cmd, capture_output=True, text=True, timeout=20)
+        result = subprocess.run(cmd, capture_output=True, text=True, timeout=45)
         return result.returncode == 0 and os.path.exists(abs_out) and os.path.getsize(abs_out) > 0
     finally:
         if os.path.exists(svg_path):
@@ -246,11 +246,152 @@ def _load_english_bold_font(size: int) -> ImageFont.FreeTypeFont | ImageFont.Ima
     candidates = [
         "C:/Windows/Fonts/segoeuib.ttf",
         "C:/Windows/Fonts/arialbd.ttf",
+        "/usr/share/fonts/truetype/noto/NotoSans-Bold.ttf",
         "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
         "/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf",
     ]
     path = next((p for p in candidates if os.path.exists(p)), None)
     return ImageFont.truetype(path, size=size) if path else _load_fallback_font(size)
+
+
+def _has_english_ttf() -> bool:
+    candidates = [
+        "C:/Windows/Fonts/segoeuib.ttf",
+        "C:/Windows/Fonts/arialbd.ttf",
+        "/usr/share/fonts/truetype/noto/NotoSans-Bold.ttf",
+        "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
+        "/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf",
+    ]
+    return any(os.path.exists(p) for p in candidates)
+
+
+def _hex_rgb(hex_color: str) -> tuple[int, int, int]:
+    h = hex_color.lstrip("#")
+    return (int(h[0:2], 16), int(h[2:4], 16), int(h[4:6], 16))
+
+
+def _lerp_rgb(c1: tuple[int, int, int], c2: tuple[int, int, int], t: float) -> tuple[int, int, int]:
+    t = max(0.0, min(1.0, t))
+    return (
+        int(c1[0] + (c2[0] - c1[0]) * t),
+        int(c1[1] + (c2[1] - c1[1]) * t),
+        int(c1[2] + (c2[2] - c1[2]) * t),
+    )
+
+
+def _generate_ew_gradient_bg(width: int, height: int) -> Image.Image:
+    """
+    Pillow দিয়ে ১ মিলিসেকেন্ডে Exam Warriors ব্যানারের অরেঞ্জ->কোরাল->প্লাম->রয়্যাল পার্পল গ্রেডিয়েন্ট তৈরি করে
+    (Render ফ্রি টায়ারে ভারী rsvg-convert গ্রেডিয়েন্ট এড়াতে)।
+    """
+    gw, gh = 48, 85
+    small = Image.new("RGB", (gw, gh))
+    px = small.load()
+    stops = [
+        (0.00, _hex_rgb(PALETTE["orange"])),
+        (0.22, _hex_rgb(PALETTE["coral"])),
+        (0.48, _hex_rgb(PALETTE["plum"])),
+        (0.78, _hex_rgb(PALETTE["royal_purple"])),
+        (1.00, _hex_rgb(PALETTE["deep_violet"])),
+    ]
+    apricot = _hex_rgb(PALETTE["apricot"])
+    glow_p = (124, 92, 230)
+
+    for y in range(gh):
+        yn = y / (gh - 1)
+        for x in range(gw):
+            xn = x / (gw - 1)
+            # Diagonal blend matching x1=0,y1=0 -> x2=85%,y2=100%
+            t = min(1.0, 0.32 * xn + 0.78 * yn)
+            col = stops[-1][1]
+            for i in range(len(stops) - 1):
+                s0, c0 = stops[i]
+                s1, c1 = stops[i + 1]
+                if s0 <= t <= s1:
+                    col = _lerp_rgb(c0, c1, (t - s0) / (s1 - s0))
+                    break
+            # Top-left warm apricot glow
+            d1 = ((xn - 0.18) ** 2 + (yn - 0.14) ** 2) ** 0.5
+            if d1 < 0.48:
+                col = _lerp_rgb(col, apricot, 0.42 * (1.0 - d1 / 0.48))
+            # Mid-right purple glow
+            d2 = ((xn - 0.85) ** 2 + (yn - 0.62) ** 2) ** 0.5
+            if d2 < 0.52:
+                col = _lerp_rgb(col, glow_p, 0.24 * (1.0 - d2 / 0.52))
+            px[x, y] = col
+
+    return small.resize((width, height), Image.Resampling.BILINEAR)
+
+
+def _render_english_base_pillow(
+    width: int,
+    height: int,
+    topic: str,
+    band_y: int,
+    band_h: int,
+    base_path: str,
+) -> None:
+    bg = _generate_ew_gradient_bg(width, height).convert("RGBA")
+    draw = ImageDraw.Draw(bg)
+
+    brand_title = os.getenv("BRAND_TITLE", "Exam Warriors")
+    footer_tag = os.getenv("BRAND_FOOTER_LINK", "t.me/examwarriors_online").replace("https://", "")
+    topic_txt = (topic or "Daily Quiz").upper()
+
+    ink_dark = _hex_rgb(PALETTE["ink_dark"])
+    gold = _hex_rgb(PALETTE["gold"])
+    orange = _hex_rgb(PALETTE["orange"])
+    band_cream = _hex_rgb(PALETTE["band_cream"])
+    soft_cream = _hex_rgb(PALETTE["soft_cream"])
+
+    # Subtle decorative dots/plus marks
+    doodle_col = (255, 255, 255, 34)
+    doodle_font = _load_english_bold_font(42)
+    draw.text((88, 115), "+", font=doodle_font, fill=doodle_col)
+    draw.text((955, 130), "%", font=doodle_font, fill=doodle_col)
+    draw.text((945, 820), "+", font=doodle_font, fill=doodle_col)
+    draw.text((72, 1350), "+", font=doodle_font, fill=doodle_col)
+
+    # Top title with dark purple outline
+    title_font = _load_english_bold_font(66)
+    draw.text(
+        (width // 2, 132),
+        brand_title,
+        font=title_font,
+        fill=(255, 255, 255, 255),
+        stroke_width=8,
+        stroke_fill=(*ink_dark, 255),
+        anchor="mm",
+    )
+
+    # Topic pill
+    draw.rounded_rectangle(
+        [260, 182, 820, 228],
+        radius=23,
+        fill=(*ink_dark, 135),
+        outline=(*gold, 185),
+        width=2,
+    )
+    topic_font = _load_english_bold_font(25)
+    draw.text((width // 2, 205), topic_txt, font=topic_font, fill=(*gold, 255), anchor="mm")
+
+    # Question cream band + orange accent lines
+    draw.rectangle([0, band_y, width, band_y + band_h], fill=(*band_cream, 255))
+    draw.rectangle([0, band_y, width, band_y + 4], fill=(*orange, 255))
+    draw.rectangle([0, band_y + band_h - 5, width, band_y + band_h - 1], fill=(*orange, 255))
+
+    # Safe-zone bottom pill
+    draw.rounded_rectangle(
+        [275, 1450, 805, 1500],
+        radius=25,
+        fill=(*ink_dark, 130),
+        outline=(*soft_cream, 95),
+        width=2,
+    )
+    foot_font = _load_english_bold_font(26)
+    draw.text((width // 2, 1475), footer_tag, font=foot_font, fill=(*soft_cream, 255), anchor="mm")
+
+    bg.convert("RGB").save(base_path, compress_level=1)
 
 
 def _render_english_q_sheet_pillow(
@@ -483,7 +624,24 @@ def render_mcq_assets(
                 pass
         return ok
 
-    use_fast_pillow = (not _find_rsvg()) and (not _has_complex_script(q_clean + " ".join(options)))
+    # Fast Pillow path for non-Indic (English) text: runs in ~60ms on BOTH Linux & Windows without rsvg-convert OOM/timeout!
+    use_fast_pillow = _has_english_ttf() and (not _has_complex_script(q_clean + " ".join(options) + " " + (topic or "")))
+
+    def _ensure_base() -> bool:
+        if os.path.exists(cached_base) and os.path.getsize(cached_base) > 0:
+            shutil.copyfile(cached_base, base_path)
+            return True
+        if use_fast_pillow:
+            _render_english_base_pillow(width, height, topic, band_y, band_h, base_path)
+            ok = os.path.exists(base_path) and os.path.getsize(base_path) > 0
+        else:
+            ok = _render_svg(base_svg, base_path, width, height, transparent=False)
+        if ok:
+            try:
+                shutil.copyfile(base_path, cached_base)
+            except OSError:
+                pass
+        return ok
 
     def _render_q_layer() -> bool:
         if use_fast_pillow:
@@ -497,11 +655,15 @@ def render_mcq_assets(
             return True
         return _render_svg(opts_sheet_svg, opts_sheet_path, width, opts_sheet_h, True)
 
-    with ThreadPoolExecutor(max_workers=2) as pool:
-        f_base = pool.submit(_ensure_base)
-        f_q = pool.submit(_render_q_layer)
-        f_opts = pool.submit(_render_opts_layer)
-        ok_base, ok_q, ok_opts = f_base.result(), f_q.result(), f_opts.result()
+    if use_fast_pillow:
+        ok_base = _ensure_base()
+        ok_q = _render_q_layer()
+        ok_opts = _render_opts_layer()
+    else:
+        # Run rsvg-convert sequentially on low-RAM Linux containers to avoid CPU starvation & OOM
+        ok_base = _ensure_base()
+        ok_q = _render_q_layer()
+        ok_opts = _render_opts_layer()
 
     if not (ok_base and ok_q and ok_opts):
         _fallback_mcq_assets(

@@ -1,6 +1,7 @@
 import asyncio
 import logging
 import os
+import weakref
 from telegram import Update
 from telegram.ext import Application, CommandHandler, MessageHandler, filters, ContextTypes
 from telegram.request import HTTPXRequest
@@ -19,6 +20,18 @@ OUTPUT_DIR = os.getenv("OUTPUT_DIR", "./output")
 SLIDE_WIDTH = int(os.getenv("SLIDE_WIDTH", "1080"))
 SLIDE_HEIGHT = int(os.getenv("SLIDE_HEIGHT", "1920"))
 os.makedirs(OUTPUT_DIR, exist_ok=True)
+
+_LOOP_JOB_LOCKS: "weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, asyncio.Lock]" = weakref.WeakKeyDictionary()
+
+
+def _get_job_lock() -> asyncio.Lock:
+    """একসাথে একাধিক ভিডিও জব রান হলে 512MB কন্টেইনার OOM হয়, তাই কিউ লক দিয়ে ১টি করে প্রসেস করে।"""
+    loop = asyncio.get_running_loop()
+    lock = _LOOP_JOB_LOCKS.get(loop)
+    if lock is None:
+        lock = asyncio.Lock()
+        _LOOP_JOB_LOCKS[loop] = lock
+    return lock
 
 
 HELP_TEXT = (
@@ -69,7 +82,12 @@ async def create_and_send_video(
     temp_files: list[str] = [video_path]
     stage = "১/৩ স্ক্রিপ্ট ও প্রশ্ন তৈরি"
 
+    job_lock = _get_job_lock()
+    if job_lock.locked():
+        await _update_status(status_msg, "⏳ আগের ভিডিও তৈরি হচ্ছে, আপনার রিকোয়েস্ট কিউতে আছে...")
+
     try:
+      async with job_lock:
         await _update_status(status_msg, "⏳ ১/৩ প্রশ্ন ও স্ক্রিপ্ট সাজানো হচ্ছে...")
         content = await asyncio.to_thread(prepare_video_content, text, language, force_mode)
         lang = content.get("language", "en")

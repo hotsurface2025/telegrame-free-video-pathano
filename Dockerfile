@@ -4,6 +4,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     ffmpeg \
     librsvg2-bin \
     fonts-noto-core \
+    fonts-dejavu-core \
     fonts-beng \
     && rm -rf /var/lib/apt/lists/*
 

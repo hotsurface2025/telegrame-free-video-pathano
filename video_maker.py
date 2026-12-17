@@ -295,7 +295,7 @@ def _encode_animated_mcq_segment(
             last_abs = os.path.abspath(timeline[-1][0]).replace("\\", "/")
             f.write(f"file '{last_abs}'\n")
 
-        ff_threads = os.getenv("FFMPEG_THREADS", "2")
+        ff_threads = os.getenv("FFMPEG_THREADS", "1")
         cmd = [
             ffmpeg_exe,
             "-y",
@@ -397,7 +397,7 @@ def make_animated_mcq_video(
 
 
 def _encode_segment(ffmpeg_exe: str, slide_path: str, audio_path: str, seg_path: str) -> None:
-    ff_threads = os.getenv("FFMPEG_THREADS", "2")
+    ff_threads = os.getenv("FFMPEG_THREADS", "1")
     cmd = [
         ffmpeg_exe,
         "-y",
