@@ -406,9 +406,8 @@ def prepare_video_content(
     force_mode: str | None = None,
 ) -> dict:
     """
-    ১. ইউজার সরাসরি ফরম্যাটেড MCQ পেস্ট করলে আগে লোকাল পার্সার চেক করে (যদি AI না থাকে বা ১:১ প্রিজার্ভ করতে হয়)।
-    ২. Gemini দিয়ে ইউজারের ইনফো বিশ্লেষণ করে NVIDIA-র জন্য প্রম্পট সাজায়।
-    ৩. NVIDIA সেই প্রম্পট অনুযায়ী মাল্টি-MCQ বা এক-স্ক্রিন-এক-তথ্য ফরম্যাট তৈরি করে।
+    ১. ইউজার সরাসরি ফরম্যাটেড MCQ পেস্ট করলে আগে লোকাল পার্সার চেক করে (০ সেকেন্ড ল্যাটেন্সি)।
+    ২. নাহলে Gemini দিয়ে দ্রুত স্ক্রিপ্ট তৈরি করে; কেবল প্রয়োজনে NVIDIA ফলব্যাক (বা USE_DUAL_LLM=true হলে ডুয়াল পাইপলাইন) চালায়।
     """
     target_lang = (language or os.getenv("MCQ_LANGUAGE", "en")).strip().lower()
     if target_lang not in ("en", "bn"):
@@ -420,6 +419,11 @@ def prepare_video_content(
         return _normalize(raw_mcq, "parser", target_lang, "mcq")
 
     gemini_data = _call_gemini(user_text, target_lang, force_mode)
+    use_dual = os.getenv("USE_DUAL_LLM", "false").strip().lower() == "true"
+
+    # Fast single-LLM path: if Gemini already returned valid structured MCQs/slides, skip 2nd LLM roundtrip
+    if not use_dual and _is_valid_content(gemini_data):
+        return _normalize(gemini_data, "gemini", target_lang, force_mode)
 
     nvidia_data = None
     try:
@@ -437,9 +441,6 @@ def prepare_video_content(
             nvidia_data = _call_nvidia(f"{mode_hint}Language: {target_lang}\n\n{user_text}", target_lang)
     except Exception:
         nvidia_data = None
-
-    if raw_mcq and not gemini_data and not nvidia_data:
-        return _normalize(raw_mcq, "parser", target_lang, "mcq")
 
     if _is_valid_content(nvidia_data):
         used = "gemini+nvidia" if gemini_data else "nvidia"

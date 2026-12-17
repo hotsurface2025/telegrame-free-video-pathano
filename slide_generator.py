@@ -1,3 +1,5 @@
+from concurrent.futures import ThreadPoolExecutor
+import hashlib
 import html
 import os
 import re
@@ -235,6 +237,78 @@ def _exam_warriors_bg_svg(width: int, height: int, topic: str, band_y: int | Non
 </svg>"""
 
 
+def _has_complex_script(text: str) -> bool:
+    """Bengali/Indic scripts need HarfBuzz (rsvg-convert or Edge) for proper conjunct shaping."""
+    return bool(re.search(r"[\u0900-\u0DFF]", text or ""))
+
+
+def _load_english_bold_font(size: int) -> ImageFont.FreeTypeFont | ImageFont.ImageFont:
+    candidates = [
+        "C:/Windows/Fonts/segoeuib.ttf",
+        "C:/Windows/Fonts/arialbd.ttf",
+        "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
+        "/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf",
+    ]
+    path = next((p for p in candidates if os.path.exists(p)), None)
+    return ImageFont.truetype(path, size=size) if path else _load_fallback_font(size)
+
+
+def _render_english_q_sheet_pillow(
+    prefixes: list[str],
+    q_max_chars: int,
+    q_font_size: int,
+    q_line_h: int,
+    band_h: int,
+    width: int,
+    q_sheet_path: str,
+) -> None:
+    font = _load_english_bold_font(q_font_size)
+    sheet = Image.new("RGB", (width, band_h * len(prefixes)), (255, 242, 226))
+    draw = ImageDraw.Draw(sheet)
+    orange = (252, 140, 69)
+    ink = (29, 8, 59)
+
+    for i, pref in enumerate(prefixes):
+        slice_y = i * band_h
+        draw.rectangle([0, slice_y, width, slice_y + 4], fill=orange)
+        draw.rectangle([0, slice_y + band_h - 5, width, slice_y + band_h - 1], fill=orange)
+        lines = _wrap_text(pref, q_max_chars)[:4]
+        block_h = len(lines) * q_line_h
+        y0 = slice_y + (band_h - block_h) // 2 + q_line_h // 2
+        for li, line in enumerate(lines):
+            draw.text((width // 2, y0 + li * q_line_h), line, font=font, fill=ink, anchor="mm")
+    sheet.save(q_sheet_path)
+
+
+def _render_english_opts_sheet_pillow(
+    options: list[str],
+    opt_max_chars: int,
+    opt_font_size: int,
+    opt_line_h: int,
+    opt_h: int,
+    width: int,
+    opts_sheet_path: str,
+) -> None:
+    font = _load_english_bold_font(opt_font_size)
+    sheet = Image.new("RGBA", (width, opt_h * 4), (0, 0, 0, 0))
+    draw = ImageDraw.Draw(sheet)
+    labels = ["A", "B", "C", "D"]
+    shadow = (29, 8, 59, 140)
+    white = (255, 255, 255, 255)
+
+    for idx, opt in enumerate(options[:4]):
+        clean_opt = (opt or "").strip()
+        if not clean_opt:
+            continue
+        row_y = idx * opt_h
+        lines = _wrap_text(f"{labels[idx]}. {clean_opt}", opt_max_chars)[:2]
+        block_h = len(lines) * opt_line_h
+        y0 = row_y + (opt_h - block_h) // 2 + opt_line_h // 2
+        for li, line in enumerate(lines):
+            yy = y0 + li * opt_line_h
+            draw.text((118, yy + 3), line, font=font, fill=shadow, anchor="lm")
+            draw.text((118, yy), line, font=font, fill=white, anchor="lm")
+    sheet.save(opts_sheet_path)
 def _load_fallback_font(size: int) -> ImageFont.FreeTypeFont | ImageFont.ImageFont:
     candidates = [
         "C:/Windows/Fonts/arialbd.ttf",
@@ -325,7 +399,7 @@ def render_mcq_assets(
     band_y = 310
     band_h = max(210, num_q_lines * q_line_h + 76)
 
-    prefixes = _build_typewriter_prefixes(q_clean, max_steps=12)
+    prefixes = _build_typewriter_prefixes(q_clean, max_steps=8)
     q_slices_svg = []
     for i, pref in enumerate(prefixes):
         slice_y = i * band_h
@@ -391,9 +465,43 @@ def render_mcq_assets(
 
     base_svg = _exam_warriors_bg_svg(width, height, topic, band_y=band_y, band_h=band_h)
 
-    ok_base = _render_svg(base_svg, base_path, width, height, transparent=False)
-    ok_q = _render_svg(q_sheet_svg, q_sheet_path, width, q_sheet_h, transparent=False)
-    ok_opts = _render_svg(opts_sheet_svg, opts_sheet_path, width, opts_sheet_h, transparent=True)
+    # Reuse cached base background PNG when topic & band geometry match (saves full-frame render on Q2+ & repeat requests)
+    cache_dir = os.path.join(os.path.dirname(output_prefix) or ".", ".bg_cache")
+    os.makedirs(cache_dir, exist_ok=True)
+    cache_key = hashlib.md5(f"{width}x{height}|{topic}|{band_y}|{band_h}".encode("utf-8")).hexdigest()[:12]
+    cached_base = os.path.join(cache_dir, f"base_{cache_key}.png")
+
+    def _ensure_base() -> bool:
+        if os.path.exists(cached_base) and os.path.getsize(cached_base) > 0:
+            shutil.copyfile(cached_base, base_path)
+            return True
+        ok = _render_svg(base_svg, base_path, width, height, transparent=False)
+        if ok:
+            try:
+                shutil.copyfile(base_path, cached_base)
+            except OSError:
+                pass
+        return ok
+
+    use_fast_pillow = (not _find_rsvg()) and (not _has_complex_script(q_clean + " ".join(options)))
+
+    def _render_q_layer() -> bool:
+        if use_fast_pillow:
+            _render_english_q_sheet_pillow(prefixes, q_max_chars, q_font_size, q_line_h, band_h, width, q_sheet_path)
+            return True
+        return _render_svg(q_sheet_svg, q_sheet_path, width, q_sheet_h, False)
+
+    def _render_opts_layer() -> bool:
+        if use_fast_pillow:
+            _render_english_opts_sheet_pillow(options, opt_max_chars, opt_font_size, opt_line_h, opt_h, width, opts_sheet_path)
+            return True
+        return _render_svg(opts_sheet_svg, opts_sheet_path, width, opts_sheet_h, True)
+
+    with ThreadPoolExecutor(max_workers=3) as pool:
+        f_base = pool.submit(_ensure_base)
+        f_q = pool.submit(_render_q_layer)
+        f_opts = pool.submit(_render_opts_layer)
+        ok_base, ok_q, ok_opts = f_base.result(), f_q.result(), f_opts.result()
 
     if not (ok_base and ok_q and ok_opts):
         _fallback_mcq_assets(

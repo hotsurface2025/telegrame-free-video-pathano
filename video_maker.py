@@ -1,3 +1,4 @@
+from concurrent.futures import ThreadPoolExecutor
 import os
 import re
 import shutil
@@ -18,16 +19,25 @@ def _find_ffmpeg() -> str:
         raise RuntimeError(f"FFmpeg পাওয়া যায়নি: {e}")
 
 
-def _get_audio_duration(ffmpeg_exe: str, audio_path: str) -> float:
-    """ffmpeg -i আউটপুট থেকে অডিওর সঠিক দৈর্ঘ্য (সেকেন্ডে) বের করে।"""
-    if not audio_path or not os.path.exists(audio_path):
-        return 0.0
-    res = subprocess.run([ffmpeg_exe, "-i", audio_path], capture_output=True, text=True, timeout=15)
-    m = re.search(r"Duration:\s*(\d+):(\d+):(\d+(?:\.\d+)?)", res.stderr or "")
-    if not m:
-        return 1.5
-    hours, mins, secs = int(m.group(1)), int(m.group(2)), float(m.group(3))
-    return max(0.2, hours * 3600 + mins * 60 + secs)
+def _get_audio_durations_batch(ffmpeg_exe: str, audio_paths: list[str]) -> list[float]:
+    """একটি মাত্র ffmpeg প্রসেস দিয়ে সবগুলো অডিও ক্লিপের দৈর্ঘ্য বের করে।"""
+    valid_indices = [i for i, p in enumerate(audio_paths) if p and os.path.exists(p)]
+    durations = [0.0] * len(audio_paths)
+    if not valid_indices:
+        return durations
+
+    cmd = [ffmpeg_exe]
+    for idx in valid_indices:
+        cmd.extend(["-i", audio_paths[idx]])
+    res = subprocess.run(cmd, capture_output=True, text=True, timeout=20)
+    matches = re.findall(r"Duration:\s*(\d+):(\d+):(\d+(?:\.\d+)?)", res.stderr or "")
+    for pos, idx in enumerate(valid_indices):
+        if pos < len(matches):
+            h, m, s = int(matches[pos][0]), int(matches[pos][1]), float(matches[pos][2])
+            durations[idx] = max(0.2, h * 3600 + m * 60 + s)
+        else:
+            durations[idx] = 1.5
+    return durations
 
 
 def _hex_to_rgba(hex_color: str, alpha: int = 255) -> tuple[int, int, int, int]:
@@ -84,13 +94,13 @@ def _build_mcq_audio_track(
     think_pause: float,
     end_hold: float,
     out_audio_path: str,
-) -> tuple[list[float], float]:
+) -> list[float]:
     """
     প্রশ্ন + ৪টি অপশন + চিন্তা করার বিরতি + উত্তর ভয়েস + শেষ হোল্ড একসাথে মিশিয়ে
     সিঙ্কড অডিও ট্র্যাক বানায় এবং প্রতিটি ক্লিপের দৈর্ঘ্য ফেরত দেয়।
     clips: [q_audio, opt0, opt1, opt2, opt3, ans_audio]
     """
-    clip_durations = [_get_audio_duration(ffmpeg_exe, p) if p else 0.0 for p in audio_clips]
+    clip_durations = _get_audio_durations_batch(ffmpeg_exe, audio_clips)
 
     cmd = [ffmpeg_exe, "-y"]
     filter_parts = []
@@ -134,15 +144,14 @@ def _build_mcq_audio_track(
         "-c:a", "aac",
         "-ar", "24000",
         "-ac", "1",
-        "-b:a", "112k",
+        "-b:a", "96k",
         out_audio_path,
     ])
     res = subprocess.run(cmd, capture_output=True, text=True, timeout=120)
     if res.returncode != 0:
         raise RuntimeError(f"FFmpeg audio concat error: {res.stderr[-400:]}")
 
-    total_dur = _get_audio_duration(ffmpeg_exe, out_audio_path)
-    return clip_durations, total_dur
+    return clip_durations
 
 
 def _encode_animated_mcq_segment(
@@ -170,7 +179,7 @@ def _encode_animated_mcq_segment(
     frame_files: list[str] = []
 
     try:
-        durations, _ = _build_mcq_audio_track(ffmpeg_exe, clips, think_pause, end_hold, seg_audio)
+        durations = _build_mcq_audio_track(ffmpeg_exe, clips, think_pause, end_hold, seg_audio)
         d_q = max(0.8, durations[0])
         d_opts = durations[1:5]
         d_ans = max(0.8, durations[5])
@@ -192,14 +201,14 @@ def _encode_animated_mcq_segment(
 
         def _save_frame(img: Image.Image, dur: float) -> None:
             nonlocal f_counter
-            f_path = f"{seg_prefix}_f{f_counter:03d}.png"
+            f_path = f"{seg_prefix}_f{f_counter:03d}.jpg"
             f_counter += 1
-            img.convert("RGB").save(f_path, compress_level=1)
+            img.convert("RGB").save(f_path, format="JPEG", quality=92, subsampling=0)
             frame_files.append(f_path)
             timeline.append((f_path, dur))
 
         # 1. Question Typewriter Phase
-        type_dur = min(1.7, max(0.65, d_q * 0.78))
+        type_dur = min(1.5, max(0.6, d_q * 0.78))
         if num_q_steps > 1:
             step_dt = type_dur / (num_q_steps - 1)
             for s in range(num_q_steps - 1):
@@ -231,8 +240,8 @@ def _encode_animated_mcq_segment(
             y_pos = opts_y_start + idx * opt_h
             opt_crop = opt_crops[idx]
 
-            wipe_steps = 6
-            wipe_dur = min(0.26, d_opt * 0.45)
+            wipe_steps = 5
+            wipe_dur = min(0.24, d_opt * 0.45)
             wipe_dt = wipe_dur / wipe_steps
 
             for s in range(1, wipe_steps):
@@ -261,8 +270,8 @@ def _encode_animated_mcq_segment(
             bx1, by1, bx2, by2 = (90, win_y + 12, width - 90, win_y + opt_h - 12)
 
         box_color = _hex_to_rgba(PALETTE["gold"], 255)
-        box_steps = 8
-        box_dur = min(0.42, d_ans * 0.5)
+        box_steps = 6
+        box_dur = min(0.36, d_ans * 0.5)
         box_dt = box_dur / box_steps
 
         for s in range(1, box_steps):
@@ -289,10 +298,10 @@ def _encode_animated_mcq_segment(
             "-safe", "0",
             "-i", frames_txt,
             "-i", seg_audio,
-            "-vf", "fps=25,format=yuv420p",
+            "-vf", "fps=20,format=yuv420p",
             "-c:v", "libx264",
-            "-preset", "fast",
-            "-crf", "23",
+            "-preset", "ultrafast",
+            "-crf", "24",
             "-c:a", "copy",
             "-shortest",
             "-movflags", "+faststart",
@@ -339,20 +348,24 @@ def make_animated_mcq_video(
         )
         return output_path
 
-    seg_files: list[str] = []
+    seg_files: list[str] = [f"{output_path}.qseg_{idx}.mp4" for idx in range(len(mcq_items))]
     list_file = f"{output_path}.mcq_concat.txt"
     try:
-        for idx, item in enumerate(mcq_items):
-            seg_path = f"{output_path}.qseg_{idx}.mp4"
-            _encode_animated_mcq_segment(
-                ffmpeg_exe,
-                item,
-                f"{output_path}.q{idx}",
-                seg_path,
-                think_pause=pause_sec,
-                end_hold=hold_sec,
-            )
-            seg_files.append(seg_path)
+        with ThreadPoolExecutor(max_workers=min(2, len(mcq_items))) as pool:
+            futures = [
+                pool.submit(
+                    _encode_animated_mcq_segment,
+                    ffmpeg_exe,
+                    item,
+                    f"{output_path}.q{idx}",
+                    seg_files[idx],
+                    pause_sec,
+                    hold_sec,
+                )
+                for idx, item in enumerate(mcq_items)
+            ]
+            for fut in futures:
+                fut.result()
 
         with open(list_file, "w", encoding="utf-8") as f:
             for seg in seg_files:
