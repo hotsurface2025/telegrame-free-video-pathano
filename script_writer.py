@@ -3,63 +3,130 @@ import os
 import re
 import requests
 
-GEMINI_PROMPT_BUILDER = """You are a senior Bengali short-video content planner.
-Analyze the user's Telegram input (Bengali, Banglish, or English). Determine whether the input is:
-1. "mcq" (a multiple-choice question, quiz, or question with options/answer), OR
-2. "info" (general facts, topic explanation, news, history, science, or requested duration video).
+GEMINI_MODELS = ["gemini-3.1-flash-lite", "gemini-flash-lite-latest", "gemini-3-flash-preview"]
+
+EN_KEYS = ["A", "B", "C", "D"]
+BN_KEYS = ["ক", "খ", "গ", "ঘ"]
+LETTER_TO_INDEX = {
+    "A": 0, "B": 1, "C": 2, "D": 3,
+    "ক": 0, "খ": 1, "গ": 2, "ঘ": 3,
+    "1": 0, "2": 1, "3": 2, "4": 3,
+}
+
+
+def strip_option_prefix(text: str) -> str:
+    """Remove leading A., B), Option A:, ক., etc. from an option string."""
+    cleaned = str(text or "").strip()
+    cleaned = re.sub(r"^(?:option\s*)?[A-Dকখগঘ1-4]\s*[).:\-]\s*", "", cleaned, flags=re.IGNORECASE | re.UNICODE)
+    return cleaned.strip()
+
+
+def _build_gemini_prompt(language: str, force_mode: str | None) -> str:
+    lang_name = "English" if language == "en" else "Bengali (pure Bengali script)"
+    mode_rule = (
+        f'The mode MUST be "{force_mode}".'
+        if force_mode in ("mcq", "info")
+        else (
+            'Prefer "mcq" mode whenever the user sends a question, MCQ, quiz request, exam topic, '
+            'or general study topic (e.g. "science", "pharma", "history", "gk"). '
+            'Use "info" mode ONLY when the user explicitly asks for facts/news/story/explanation slides without questions.'
+        )
+    )
+
+    return f"""You are a senior short-video quiz & educational content planner for Exam Warriors.
+Analyze the user's input (which may be in English, Bengali, or Banglish).
+{mode_rule}
+Target output language for all questions, options, topics, and voiceovers: {lang_name}.
+
+If mode is "mcq":
+- If the user pasted 1 or more MCQs, preserve all of them accurately (up to 5 MCQs).
+- If the user asked for N MCQs (e.g. "3 mcq", "5 questions"), generate exactly N MCQs (capped at 5).
+- If the user gave a study topic without a number (e.g. "Pharma MCQ", "Human Anatomy", "Indian Polity"), generate 2 crisp, high-retention exam MCQs back-to-back (ideal for a 20-35 second YouTube Short / Reel).
+- Keep each question concise (under 18 words) and each option crisp (1-6 words) so it fits cleanly on a mobile screen.
+- Do NOT prefix options with A., B., C., D. in the JSON array (just the clean option text).
 
 Return ONLY valid JSON with:
-{
+{{
   "mode": "mcq" or "info",
-  "nvidia_prompt": "Detailed instruction prompt in English + Bengali key facts for the NVIDIA model. If mode is 'mcq', instruct NVIDIA to format a crisp Bengali MCQ with 4 options, correct_index (0-3), a question_voice script, and an answer_voice script. If mode is 'info', instruct NVIDIA to break the topic into 3 to 5 concise screens with ONLY ONE fact/point per screen and one short Bengali narration per screen (matching any requested duration).",
-  "topic": "Short 1-3 word Bengali category badge",
-  "question": "If mcq: Bengali question text",
-  "options": ["Option 1", "Option 2", "Option 3", "Option 4"],
-  "correct_index": 0,
-  "question_voice": "If mcq: natural Bengali narration reading the question and options",
-  "answer_voice": "If mcq: natural Bengali narration revealing the correct answer",
-  "slides": [
-    {"heading": "Short heading", "point": "Single clear Bengali fact for one screen", "voice": "Natural Bengali narration for this screen"}
+  "language": "{language}",
+  "topic": "Short 1-3 word category badge in {lang_name}",
+  "nvidia_prompt": "Detailed instruction for NVIDIA model to output crisp JSON in {lang_name} matching mode",
+  "questions": [
+    {{
+      "question": "Clear concise question in {lang_name}",
+      "options": ["Option 1", "Option 2", "Option 3", "Option 4"],
+      "correct_index": 0,
+      "question_voice": "Natural spoken {lang_name} reading ONLY the question",
+      "option_voices": [
+        "Spoken {lang_name} for option A",
+        "Spoken {lang_name} for option B",
+        "Spoken {lang_name} for option C",
+        "Spoken {lang_name} for option D"
+      ],
+      "answer_voice": "Natural spoken {lang_name} announcing the right answer (e.g. 'Right answer is A, Alexander Fleming.')"
+    }}
   ],
-  "video_prompt": "Vivid English visual prompt matching this topic (no text)"
-}
+  "slides": [
+    {{"heading": "Short heading", "point": "Single clear fact for one screen", "voice": "Natural narration for this screen"}}
+  ]
+}}
 Return ONLY the JSON object."""
 
-NVIDIA_SYSTEM_PROMPT = """You are an expert Bengali short-video scriptwriter.
-Follow the Gemini Prepared Prompt and Original User Info to produce ONLY valid JSON in ONE of these two exact formats:
+
+def _build_nvidia_system_prompt(language: str) -> str:
+    if language == "en":
+        lang_rules = (
+            "- Output 100% clear, crisp, natural English.\n"
+            "- For option_voices use natural spoken format like: 'Option A, Alexander Fleming', 'Option B, Watson and Crick', etc.\n"
+            "- For answer_voice use punchy Shorts style: 'Right answer is Option A, Alexander Fleming.' (optionally add 1 very short 5-8 word fact)."
+        )
+    else:
+        lang_rules = (
+            "- Output 100% pure, natural Bengali script and Bengali digits (০-৯) where appropriate.\n"
+            "- For option_voices use natural spoken Bengali like: 'অপশন এ, ...', 'অপশন বি, ...', 'অপশন সি, ...', 'অপশন ডি, ...'.\n"
+            "- For answer_voice use punchy Bengali Shorts style: 'সঠিক উত্তর হলো অপশন এ, ...'."
+        )
+
+    return f"""You are an expert short-video MCQ & educational scriptwriter for Exam Warriors.
+Follow the prompt and Original User Info to produce ONLY valid JSON in ONE of these two formats:
 
 FORMAT A (when mode is "mcq"):
-{
+{{
   "mode": "mcq",
-  "topic": "Short 1-3 word Bengali category badge",
-  "question": "Clear Bengali question in pure Bengali script",
-  "options": ["Option A text", "Option B text", "Option C text", "Option D text"],
-  "correct_index": 0,
-  "question_voice": "Natural pure Bengali voiceover reading the question and 4 options smoothly (no symbols like *, #, /)",
-  "answer_voice": "Natural pure Bengali voiceover announcing the correct option and 1 short line explaining why",
-  "video_prompt": "Concise English cinematic background prompt (no text)"
-}
+  "language": "{language}",
+  "topic": "Short 1-3 word category badge",
+  "questions": [
+    {{
+      "question": "Crisp question text without Q1 numbering",
+      "options": ["Option A text", "Option B text", "Option C text", "Option D text"],
+      "correct_index": 0,
+      "question_voice": "Natural voiceover reading ONLY the question (no symbols like *, #, /)",
+      "option_voices": ["Option A voice", "Option B voice", "Option C voice", "Option D voice"],
+      "answer_voice": "Natural voiceover announcing the correct option and answer"
+    }}
+  ]
+}}
 
 FORMAT B (when mode is "info" - strictly ONE fact/point per screen):
-{
+{{
   "mode": "info",
-  "topic": "Short 1-3 word Bengali category badge",
+  "language": "{language}",
+  "topic": "Short 1-3 word category badge",
   "slides": [
-    {
-      "heading": "Short Bengali heading (2-5 words)",
-      "point": "ONLY ONE concise Bengali fact/point for this screen (max 25 words, pure Bengali script and Bengali digits)",
-      "voice": "Natural pure Bengali voiceover explaining this single point (no symbols like *, #, /)"
-    }
-  ],
-  "video_prompt": "Concise English cinematic background prompt (no text)"
-}
+    {{
+      "heading": "Short heading (2-5 words)",
+      "point": "ONLY ONE concise fact/point for this screen (max 25 words)",
+      "voice": "Natural voiceover explaining this single point"
+    }}
+  ]
+}}
 
 Rules:
-- Use 100% pure, natural Bengali script and Bengali digits (০-৯) where appropriate; avoid mixing random English words when a Bengali word exists.
-- In "info" mode, generate 3 to 5 slides (never put multiple separate facts on one slide — strictly 1 point per screen).
+{lang_rules}
+- Keep MCQ questions (max 18 words) and options (max 7 words each) short and punchy for 9:16 Reels/Shorts.
+- Never put A./B./C./D. prefixes inside the "options" array strings.
+- Support 1 to 5 questions in "questions". If a topic is given without a count, generate 2 MCQs.
 - Return ONLY the JSON object."""
-
-GEMINI_MODELS = ["gemini-3.1-flash-lite", "gemini-flash-lite-latest", "gemini-3-flash-preview"]
 
 
 def _extract_json(raw: str) -> dict | None:
@@ -76,12 +143,13 @@ def _extract_json(raw: str) -> dict | None:
     return None
 
 
-def _call_gemini(user_text: str) -> dict | None:
+def _call_gemini(user_text: str, language: str, force_mode: str | None) -> dict | None:
     api_key = os.getenv("GEMINI_API_KEY")
     if not api_key:
         return None
+    prompt = _build_gemini_prompt(language, force_mode)
     payload = {
-        "contents": [{"parts": [{"text": f"{GEMINI_PROMPT_BUILDER}\n\nUser input:\n{user_text}"}]}],
+        "contents": [{"parts": [{"text": f"{prompt}\n\nUser input:\n{user_text}"}]}],
         "generationConfig": {"responseMimeType": "application/json", "temperature": 0.4},
     }
     for model in GEMINI_MODELS:
@@ -100,7 +168,7 @@ def _call_gemini(user_text: str) -> dict | None:
     return None
 
 
-def _call_nvidia(prompt_for_nvidia: str) -> dict | None:
+def _call_nvidia(prompt_for_nvidia: str, language: str) -> dict | None:
     api_key = os.getenv("NVIDIA_API_KEY")
     if not api_key:
         return None
@@ -112,17 +180,91 @@ def _call_nvidia(prompt_for_nvidia: str) -> dict | None:
     payload = {
         "model": "nvidia/nemotron-3.5-lightning-30b-a3b",
         "messages": [
-            {"role": "system", "content": NVIDIA_SYSTEM_PROMPT},
+            {"role": "system", "content": _build_nvidia_system_prompt(language)},
             {"role": "user", "content": prompt_for_nvidia},
         ],
-        "temperature": 0.4,
-        "max_tokens": 1400,
+        "temperature": 0.35,
+        "max_tokens": 2200,
         "chat_template_kwargs": {"enable_thinking": False},
     }
-    resp = requests.post(url, headers=headers, json=payload, timeout=30)
+    resp = requests.post(url, headers=headers, json=payload, timeout=35)
     resp.raise_for_status()
     text = resp.json()["choices"][0]["message"].get("content") or ""
     return _extract_json(text)
+
+
+def _parse_raw_mcq_text(user_text: str, language: str) -> dict | None:
+    """
+    Deterministic parser for pasted MCQs like:
+    Who discovered penicillin?
+    A. Alexander Fleming
+    B. Watson and Crick
+    C. Edward Jenner
+    D. Robert Koch
+    Answer: A
+    Supports multiple MCQs separated by blank lines or Q1./1. prefixes.
+    """
+    text = (user_text or "").strip()
+    if not text:
+        return None
+
+    blocks = re.split(r"\n\s*\n+", text)
+    parsed_questions = []
+
+    for block in blocks:
+        lines = [ln.strip() for ln in block.splitlines() if ln.strip()]
+        if len(lines) < 3:
+            continue
+
+        q_lines = []
+        opts: list[str] = []
+        ans_raw = ""
+        for ln in lines:
+            ans_m = re.match(r"^(?:ans(?:wer)?|correct|উত্তর|সঠিক\s*উত্তর)\s*[:：\-]?\s*(.+)$", ln, flags=re.IGNORECASE)
+            if ans_m:
+                ans_raw = ans_m.group(1).strip()
+                continue
+            opt_m = re.match(r"^(?:option\s*)?([A-Dকখগঘ1-4])\s*[).:\-]\s*(.+)$", ln, flags=re.IGNORECASE)
+            if opt_m and len(opts) < 4:
+                opts.append(opt_m.group(2).strip())
+                continue
+            if not opts:
+                cleaned_q = re.sub(r"^(?:Q(?:uestion)?\s*\d*[).:\-]\s*|\d+[).]\s*)", "", ln, flags=re.IGNORECASE)
+                q_lines.append(cleaned_q)
+
+        if q_lines and len(opts) >= 2:
+            question_str = " ".join(q_lines).strip()
+            while len(opts) < 4:
+                opts.append("")
+            correct_idx = 0
+            if ans_raw:
+                prefix_m = re.match(r"^(?:option\s*)?([A-Dকখগঘ1-4])(?:\s*[).:\-]|$)", ans_raw, flags=re.IGNORECASE)
+                if prefix_m:
+                    key = prefix_m.group(1).upper()
+                    correct_idx = LETTER_TO_INDEX.get(key, LETTER_TO_INDEX.get(prefix_m.group(1), 0))
+                else:
+                    ans_clean = strip_option_prefix(ans_raw).lower()
+                    for idx, opt in enumerate(opts):
+                        if opt and (opt.lower() == ans_clean or ans_clean in opt.lower() or opt.lower() in ans_clean):
+                            correct_idx = idx
+                            break
+            parsed_questions.append({
+                "question": question_str,
+                "options": opts[:4],
+                "correct_index": correct_idx,
+                "has_answer": bool(ans_raw),
+            })
+
+    if not parsed_questions:
+        return None
+
+    return {
+        "mode": "mcq",
+        "language": language,
+        "topic": "Daily Quiz" if language == "en" else "সাধারণ জ্ঞান",
+        "questions": parsed_questions[:5],
+        "all_have_answers": all(q.get("has_answer") for q in parsed_questions[:5]),
+    }
 
 
 def _is_valid_content(data: dict | None) -> bool:
@@ -130,37 +272,112 @@ def _is_valid_content(data: dict | None) -> bool:
         return False
     mode = data.get("mode")
     if mode == "mcq":
+        questions = data.get("questions")
+        if isinstance(questions, list) and len(questions) >= 1:
+            return any(
+                q.get("question") and isinstance(q.get("options"), list) and len(q.get("options")) >= 2
+                for q in questions
+            )
         opts = data.get("options")
-        return bool(data.get("question") and isinstance(opts, list) and len(opts) >= 2 and data.get("question_voice"))
+        return bool(data.get("question") and isinstance(opts, list) and len(opts) >= 2)
     if mode == "info":
         slides = data.get("slides")
         return bool(isinstance(slides, list) and len(slides) >= 1 and all(s.get("point") and s.get("voice") for s in slides))
     return False
 
 
-def _normalize(data: dict, used_pipeline: str) -> dict:
-    mode = data.get("mode")
-    topic = str(data.get("topic") or "সাধারণ জ্ঞান").strip()
+def _normalize_single_mcq(raw_q: dict, language: str) -> dict:
+    raw_opts = raw_q.get("options") or []
+    options = [strip_option_prefix(o) for o in raw_opts[:4]]
+    while len(options) < 4:
+        options.append("")
+
+    try:
+        correct_idx = int(raw_q.get("correct_index", 0))
+    except (TypeError, ValueError):
+        correct_idx = 0
+    correct_idx = max(0, min(correct_idx, 3))
+
+    question = re.sub(r"^(?:Q(?:uestion)?\s*\d*[).:\-]\s*)", "", str(raw_q.get("question") or "").strip(), flags=re.IGNORECASE)
+    label_letter = EN_KEYS[correct_idx]
+    correct_text = options[correct_idx]
+
+    q_voice = str(raw_q.get("question_voice") or "").strip() or question
+
+    raw_opt_voices = raw_q.get("option_voices")
+    option_voices: list[str] = []
+    for idx in range(4):
+        opt_text = options[idx]
+        if not opt_text:
+            option_voices.append("")
+            continue
+        custom_voice = (
+            str(raw_opt_voices[idx]).strip()
+            if isinstance(raw_opt_voices, list) and idx < len(raw_opt_voices) and str(raw_opt_voices[idx]).strip()
+            else ""
+        )
+        if custom_voice:
+            option_voices.append(custom_voice)
+        elif language == "en":
+            option_voices.append(f"Option {EN_KEYS[idx]}, {opt_text}")
+        else:
+            option_voices.append(f"অপশন {EN_KEYS[idx]}, {opt_text}")
+
+    ans_voice = str(raw_q.get("answer_voice") or "").strip()
+    if not ans_voice:
+        if language == "en":
+            ans_voice = f"Right answer is {label_letter}, {correct_text}."
+        else:
+            ans_voice = f"সঠিক উত্তর হলো {label_letter}, {correct_text}."
+
+    return {
+        "question": question,
+        "options": options,
+        "correct_index": correct_idx,
+        "question_voice": q_voice,
+        "option_voices": option_voices,
+        "answer_voice": ans_voice,
+    }
+
+
+def _normalize(data: dict, used_pipeline: str, language: str, force_mode: str | None) -> dict:
+    mode = force_mode if force_mode in ("mcq", "info") else data.get("mode")
+    if mode not in ("mcq", "info"):
+        mode = "mcq"
+
+    lang = str(data.get("language") or language).lower()
+    if lang not in ("en", "bn"):
+        lang = language
+
+    default_topic = "Daily Quiz" if lang == "en" else "সাধারণ জ্ঞান"
+    topic = str(data.get("topic") or default_topic).strip()
     video_prompt = str(data.get("video_prompt") or "").strip()
 
     if mode == "mcq":
-        options = [str(o).strip() for o in data.get("options", [])[:4]]
-        while len(options) < 4:
-            options.append("")
-        try:
-            correct_idx = int(data.get("correct_index", 0))
-        except (TypeError, ValueError):
-            correct_idx = 0
-        correct_idx = max(0, min(correct_idx, len(options) - 1))
+        raw_questions = data.get("questions")
+        if not isinstance(raw_questions, list) or not raw_questions:
+            raw_questions = [data]
 
+        questions = [
+            _normalize_single_mcq(item, lang)
+            for item in raw_questions[:5]
+            if isinstance(item, dict) and str(item.get("question") or "").strip()
+        ]
+        if not questions:
+            questions = [_normalize_single_mcq(data, lang)]
+
+        first = questions[0]
         return {
             "mode": "mcq",
+            "language": lang,
             "topic": topic,
-            "question": str(data.get("question") or "").strip(),
-            "options": options,
-            "correct_index": correct_idx,
-            "question_voice": str(data.get("question_voice") or "").strip(),
-            "answer_voice": str(data.get("answer_voice") or f"সঠিক উত্তর হলো {options[correct_idx]}").strip(),
+            "questions": questions,
+            # Backward-compatible top-level keys for single-question callers
+            "question": first["question"],
+            "options": first["options"],
+            "correct_index": first["correct_index"],
+            "question_voice": first["question_voice"],
+            "answer_voice": first["answer_voice"],
             "video_prompt": video_prompt,
             "pipeline": used_pipeline,
         }
@@ -175,6 +392,7 @@ def _normalize(data: dict, used_pipeline: str) -> dict:
 
     return {
         "mode": "info",
+        "language": lang,
         "topic": topic,
         "slides": slides,
         "video_prompt": video_prompt,
@@ -182,38 +400,62 @@ def _normalize(data: dict, used_pipeline: str) -> dict:
     }
 
 
-def prepare_video_content(user_text: str) -> dict:
+def prepare_video_content(
+    user_text: str,
+    language: str | None = None,
+    force_mode: str | None = None,
+) -> dict:
     """
-    ১. Gemini দিয়ে ইউজারের ইনফো বিশ্লেষণ করে NVIDIA-র জন্য প্রম্পট সাজায়।
-    ২. NVIDIA সেই প্রম্পট অনুযায়ী MCQ বা এক-স্ক্রিন-এক-তথ্য (multi-slide) ফরম্যাট তৈরি করে।
+    ১. ইউজার সরাসরি ফরম্যাটেড MCQ পেস্ট করলে আগে লোকাল পার্সার চেক করে (যদি AI না থাকে বা ১:১ প্রিজার্ভ করতে হয়)।
+    ২. Gemini দিয়ে ইউজারের ইনফো বিশ্লেষণ করে NVIDIA-র জন্য প্রম্পট সাজায়।
+    ৩. NVIDIA সেই প্রম্পট অনুযায়ী মাল্টি-MCQ বা এক-স্ক্রিন-এক-তথ্য ফরম্যাট তৈরি করে।
     """
-    gemini_data = _call_gemini(user_text)
+    target_lang = (language or os.getenv("MCQ_LANGUAGE", "en")).strip().lower()
+    if target_lang not in ("en", "bn"):
+        target_lang = "en"
+
+    # If user pasted complete structured MCQ(s) with explicit answers, preserve them directly & skip LLM latency
+    raw_mcq = _parse_raw_mcq_text(user_text, target_lang) if force_mode != "info" else None
+    if raw_mcq and raw_mcq.get("all_have_answers"):
+        return _normalize(raw_mcq, "parser", target_lang, "mcq")
+
+    gemini_data = _call_gemini(user_text, target_lang, force_mode)
 
     nvidia_data = None
     try:
         if gemini_data and gemini_data.get("nvidia_prompt"):
+            eff_mode = force_mode or gemini_data.get("mode", "mcq")
             combined_brief = (
-                f"Mode: {gemini_data.get('mode', 'info')}\n"
+                f"Mode: {eff_mode}\n"
+                f"Language: {target_lang}\n"
                 f"Gemini Prepared Prompt:\n{gemini_data['nvidia_prompt']}\n\n"
                 f"Original User Info:\n{user_text}"
             )
-            nvidia_data = _call_nvidia(combined_brief)
-        elif not gemini_data:
-            nvidia_data = _call_nvidia(user_text)
+            nvidia_data = _call_nvidia(combined_brief, target_lang)
+        elif not gemini_data and not raw_mcq:
+            mode_hint = f"Mode: {force_mode}\n" if force_mode else ""
+            nvidia_data = _call_nvidia(f"{mode_hint}Language: {target_lang}\n\n{user_text}", target_lang)
     except Exception:
         nvidia_data = None
 
+    if raw_mcq and not gemini_data and not nvidia_data:
+        return _normalize(raw_mcq, "parser", target_lang, "mcq")
+
     if _is_valid_content(nvidia_data):
         used = "gemini+nvidia" if gemini_data else "nvidia"
-        return _normalize(nvidia_data, used)
+        return _normalize(nvidia_data, used, target_lang, force_mode)
 
     if _is_valid_content(gemini_data):
-        return _normalize(gemini_data, "gemini")
+        return _normalize(gemini_data, "gemini", target_lang, force_mode)
+
+    if raw_mcq:
+        return _normalize(raw_mcq, "parser", target_lang, "mcq")
 
     return {
         "mode": "info",
-        "topic": "তথ্য",
-        "slides": [{"heading": "গুরুত্বপূর্ণ তথ্য", "point": user_text.strip(), "voice": user_text.strip()}],
+        "language": target_lang,
+        "topic": "Daily Fact" if target_lang == "en" else "তথ্য",
+        "slides": [{"heading": "Key Information" if target_lang == "en" else "গুরুত্বপূর্ণ তথ্য", "point": user_text.strip(), "voice": user_text.strip()}],
         "video_prompt": "",
         "pipeline": "fallback",
     }

@@ -1,5 +1,6 @@
 import html
 import os
+import re
 import shutil
 import subprocess
 import tempfile
@@ -9,6 +10,23 @@ WINDOWS_EDGE_CANDIDATES = [
     r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe",
     r"C:\Program Files\Microsoft\Edge\Application\msedge.exe",
 ]
+
+# Exam Warriors palette sampled from user banner
+PALETTE = {
+    "orange": "#FC8C45",
+    "apricot": "#FCAC59",
+    "coral": "#C86577",
+    "plum": "#68256E",
+    "royal_purple": "#4A248C",
+    "deep_violet": "#35156A",
+    "ink_dark": "#1D083B",
+    "band_cream": "#FFF2E2",
+    "gold": "#FFD23F",
+    "white": "#FFFFFF",
+    "soft_cream": "#FFE8D0",
+}
+
+FONT_STACK = "'Noto Sans Bengali', 'Nirmala UI', 'DejaVu Sans', 'Liberation Sans', 'Arial', sans-serif"
 
 
 def _find_browser() -> str | None:
@@ -42,275 +60,83 @@ def _wrap_text(text: str, max_chars: int) -> list[str]:
     return lines or [""]
 
 
-def _svg_tspans(lines: list[str], x: int, start_y: int, line_height: int) -> str:
+def _svg_tspans(lines: list[str], x: int, line_height: int, anchor: str = "middle") -> str:
     parts = []
     for i, line in enumerate(lines):
         dy = "0" if i == 0 else str(line_height)
-        parts.append(f'<tspan x="{x}" dy="{dy}">{html.escape(line)}</tspan>')
+        parts.append(f'<tspan x="{x}" dy="{dy}" text-anchor="{anchor}">{html.escape(line)}</tspan>')
     return "".join(parts)
 
 
-def _svg_shell(width: int, height: int, inner_svg: str) -> str:
-    brand_header = html.escape(os.getenv("BRAND_HEADER", "www.examwarriors.online"))
-    footer_label = html.escape(os.getenv("BRAND_FOOTER_LABEL", "Instant Update Telegram Link:"))
-    footer_link = html.escape(os.getenv("BRAND_FOOTER_LINK", "https://t.me/examwarriors_online"))
-    font_stack = "'Noto Sans Bengali', 'Lohit Bengali', 'Nirmala UI', sans-serif"
-
-    return f"""<svg xmlns="http://www.w3.org/2000/svg" width="{width}" height="{height}" viewBox="0 0 {width} {height}">
-  <defs>
-    <linearGradient id="bgGrad" x1="0%" y1="0%" x2="100%" y2="100%">
-      <stop offset="0%" stop-color="#06182c"/>
-      <stop offset="50%" stop-color="#0b2d45"/>
-      <stop offset="100%" stop-color="#07192d"/>
-    </linearGradient>
-    <linearGradient id="goldGrad" x1="0%" y1="0%" x2="100%" y2="0%">
-      <stop offset="0%" stop-color="#c59b38"/>
-      <stop offset="50%" stop-color="#e0bd63"/>
-      <stop offset="100%" stop-color="#c59b38"/>
-    </linearGradient>
-    <linearGradient id="greenGrad" x1="0%" y1="0%" x2="100%" y2="100%">
-      <stop offset="0%" stop-color="#10b981"/>
-      <stop offset="100%" stop-color="#059669"/>
-    </linearGradient>
-    <pattern id="diagGrid" width="160" height="160" patternUnits="userSpaceOnUse">
-      <path d="M0 160 L160 0 M-40 40 L40 -40 M120 200 L200 120" stroke="#d4af37" stroke-opacity="0.13" stroke-width="1.5"/>
-    </pattern>
-  </defs>
-
-  <rect width="{width}" height="{height}" fill="url(#bgGrad)"/>
-  <rect width="{width}" height="{height}" fill="url(#diagGrid)"/>
-
-  <!-- Top Header -->
-  <rect x="0" y="76" width="{width}" height="106" fill="#07172c" fill-opacity="0.93"/>
-  <line x1="0" y1="76" x2="{width}" y2="76" stroke="#d4af37" stroke-opacity="0.55" stroke-width="2"/>
-  <line x1="0" y1="182" x2="{width}" y2="182" stroke="#d4af37" stroke-opacity="0.55" stroke-width="2"/>
-  <text x="{width // 2}" y="144" text-anchor="middle" fill="#ffffff" font-family="{font_stack}" font-size="44" font-weight="bold">{brand_header}</text>
-
-  {inner_svg}
-
-  <!-- Bottom Footer -->
-  <rect x="0" y="1675" width="{width}" height="74" fill="url(#goldGrad)"/>
-  <text x="{width // 2}" y="1725" text-anchor="middle" fill="#ffffff" font-family="{font_stack}" font-size="34" font-weight="bold">{footer_label}</text>
-  <rect x="0" y="1749" width="{width}" height="92" fill="#07172c" fill-opacity="0.96"/>
-  <line x1="0" y1="1841" x2="{width}" y2="1841" stroke="#d4af37" stroke-opacity="0.55" stroke-width="2"/>
-  <text x="{width // 2}" y="1808" text-anchor="middle" fill="#ffffff" font-family="{font_stack}" font-size="36" font-weight="bold">{footer_link}</text>
-</svg>"""
+def _split_typewriter_clusters(text: str) -> list[str]:
+    """Split English or Bengali text into grapheme/akshara clusters so vowel signs never break."""
+    pattern = re.compile(
+        r"[\u0980-\u09FF](?:\u09CD[\u0980-\u09FF])*[\u09BC\u09BE-\u09CC\u09D7\u09E2\u09E3\u0981-\u0983]*"
+        r"|.",
+        re.DOTALL,
+    )
+    return pattern.findall(text or "")
 
 
-def _render_svg_to_png(svg_content: str, output_path: str, width: int, height: int, rsvg_path: str) -> bool:
+def _build_typewriter_prefixes(text: str, max_steps: int = 12) -> list[str]:
+    clusters = _split_typewriter_clusters(text.strip())
+    if not clusters:
+        return [""]
+    total = len(clusters)
+    if total <= max_steps:
+        indices = list(range(1, total + 1))
+    else:
+        indices = []
+        for i in range(1, max_steps + 1):
+            idx = max(1, round(i * total / max_steps))
+            if not indices or idx > indices[-1]:
+                indices.append(idx)
+        if indices[-1] != total:
+            indices.append(total)
+
+    prefixes: list[str] = []
+    for idx in indices:
+        chunk = "".join(clusters[:idx]).rstrip()
+        if chunk and (not prefixes or chunk != prefixes[-1]):
+            prefixes.append(chunk)
+    if not prefixes or prefixes[-1] != text.strip():
+        prefixes.append(text.strip())
+    return prefixes
+
+
+def _render_svg_via_rsvg(svg_content: str, output_path: str, width: int, height: int, rsvg_path: str) -> bool:
     with tempfile.NamedTemporaryFile("w", suffix=".svg", encoding="utf-8", delete=False) as tmp:
         tmp.write(svg_content)
         svg_path = tmp.name
-
     try:
         abs_out = os.path.abspath(output_path)
         cmd = [rsvg_path, "-w", str(width), "-h", str(height), svg_path, "-o", abs_out]
-        result = subprocess.run(cmd, capture_output=True, text=True, timeout=15)
+        result = subprocess.run(cmd, capture_output=True, text=True, timeout=20)
         return result.returncode == 0 and os.path.exists(abs_out) and os.path.getsize(abs_out) > 0
     finally:
         if os.path.exists(svg_path):
             os.remove(svg_path)
 
 
-def _base_page_shell(width: int, height: int, inner_html: str) -> str:
-    brand_header = html.escape(os.getenv("BRAND_HEADER", "www.examwarriors.online"))
-    footer_label = html.escape(os.getenv("BRAND_FOOTER_LABEL", "Instant Update Telegram Link:"))
-    footer_link = html.escape(os.getenv("BRAND_FOOTER_LINK", "https://t.me/examwarriors_online"))
-
-    return f"""<!DOCTYPE html>
-<html lang="bn">
-<head>
-<meta charset="UTF-8">
-<style>
-  * {{ box-sizing: border-box; margin: 0; padding: 0; }}
-  html, body {{
-    width: {width}px;
-    height: {height}px;
-    overflow: hidden;
-    font-family: "Nirmala UI", "Noto Sans Bengali", "Lohit Bengali", "SolaimanLipi", sans-serif;
-  }}
-  body {{
-    background:
-      radial-gradient(circle at 20% 20%, rgba(20, 120, 145, 0.35) 0%, transparent 50%),
-      radial-gradient(circle at 80% 75%, rgba(212, 175, 55, 0.14) 0%, transparent 45%),
-      linear-gradient(155deg, #06182c 0%, #0b2d45 48%, #07192d 100%);
-    display: flex;
-    flex-direction: column;
-    justify-content: space-between;
-    position: relative;
-  }}
-  body::before {{
-    content: "";
-    position: absolute;
-    inset: 0;
-    background-image:
-      linear-gradient(35deg, rgba(212, 175, 55, 0.14) 1px, transparent 1px),
-      linear-gradient(-35deg, rgba(212, 175, 55, 0.08) 1px, transparent 1px);
-    background-size: 160px 160px;
-    pointer-events: none;
-  }}
-  .top-bar {{
-    position: relative;
-    z-index: 2;
-    margin-top: 72px;
-    background: rgba(7, 23, 44, 0.92);
-    border-top: 2px solid rgba(212, 175, 55, 0.45);
-    border-bottom: 2px solid rgba(212, 175, 55, 0.45);
-    padding: 26px 40px;
-    text-align: center;
-    color: #ffffff;
-    font-size: 46px;
-    font-weight: 800;
-    letter-spacing: 0.5px;
-  }}
-  .main-stage {{
-    position: relative;
-    z-index: 2;
-    flex: 1;
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    padding: 40px 56px;
-  }}
-  .quiz-box {{
-    width: 100%;
-    background: rgba(8, 28, 52, 0.86);
-    border: 3px solid rgba(212, 175, 55, 0.6);
-    border-radius: 34px;
-    padding: 44px 40px;
-    box-shadow: 0 28px 65px rgba(0, 0, 0, 0.55);
-  }}
-  .q-header {{
-    display: flex;
-    align-items: center;
-    gap: 28px;
-    margin-bottom: 40px;
-  }}
-  .trophy-box {{
-    flex-shrink: 0;
-    width: 128px;
-    height: 128px;
-    border-radius: 22px;
-    border: 2.5px solid rgba(212, 175, 55, 0.7);
-    background: linear-gradient(145deg, rgba(16, 48, 78, 0.95), rgba(6, 22, 42, 0.95));
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    font-size: 72px;
-  }}
-  .question-text {{
-    color: #ffffff;
-    font-size: 46px;
-    font-weight: 800;
-    line-height: 1.4;
-    word-wrap: break-word;
-  }}
-  .options {{
-    display: flex;
-    flex-direction: column;
-    gap: 24px;
-  }}
-  .option-pill {{
-    background: #f6eedc;
-    color: #0f172a;
-    border-radius: 22px;
-    padding: 28px 34px;
-    font-size: 40px;
-    font-weight: 700;
-    line-height: 1.35;
-    box-shadow: 0 8px 20px rgba(0, 0, 0, 0.25);
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-  }}
-  .option-pill.correct {{
-    background: linear-gradient(135deg, #10b981, #059669);
-    color: #ffffff;
-    border: 4px solid #fde68a;
-    transform: scale(1.02);
-  }}
-  .info-meta {{
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    margin-bottom: 28px;
-  }}
-  .badge {{
-    background: linear-gradient(135deg, #d4af37, #b4861c);
-    color: #07182c;
-    font-size: 32px;
-    font-weight: 800;
-    padding: 10px 28px;
-    border-radius: 999px;
-  }}
-  .counter {{
-    color: #e2e8f0;
-    font-size: 32px;
-    font-weight: 700;
-  }}
-  .info-heading {{
-    color: #fde68a;
-    font-size: 52px;
-    font-weight: 800;
-    line-height: 1.35;
-    margin-bottom: 34px;
-    padding-bottom: 22px;
-    border-bottom: 2px solid rgba(212, 175, 55, 0.35);
-  }}
-  .info-point-box {{
-    background: #f6eedc;
-    color: #0f172a;
-    border-radius: 26px;
-    padding: 46px 40px;
-    font-size: 46px;
-    font-weight: 700;
-    line-height: 1.55;
-    box-shadow: 0 12px 30px rgba(0, 0, 0, 0.3);
-  }}
-  .bottom-banner {{
-    position: relative;
-    z-index: 2;
-    margin-bottom: 64px;
-    text-align: center;
-  }}
-  .banner-gold {{
-    background: linear-gradient(90deg, #c59b38, #e0bd63, #c59b38);
-    color: #ffffff;
-    font-size: 36px;
-    font-weight: 800;
-    padding: 16px 32px;
-    text-shadow: 0 2px 4px rgba(0, 0, 0, 0.35);
-  }}
-  .banner-link {{
-    background: rgba(7, 23, 44, 0.95);
-    color: #ffffff;
-    font-size: 38px;
-    font-weight: 700;
-    padding: 20px 32px;
-    border-bottom: 2px solid rgba(212, 175, 55, 0.45);
-  }}
-</style>
-</head>
-<body>
-  <div class="top-bar">{brand_header}</div>
-  <div class="main-stage">
-    <div class="quiz-box">
-      {inner_html}
-    </div>
-  </div>
-  <div class="bottom-banner">
-    <div class="banner-gold">{footer_label}</div>
-    <div class="banner-link">{footer_link}</div>
-  </div>
-</body>
-</html>"""
-
-
-def _screenshot_html(html_content: str, output_path: str, width: int, height: int, browser_path: str) -> bool:
+def _render_svg_via_edge(
+    svg_content: str,
+    output_path: str,
+    width: int,
+    height: int,
+    browser_path: str,
+    transparent: bool = False,
+) -> bool:
+    bg_css = "transparent" if transparent else PALETTE["deep_violet"]
+    html_doc = (
+        '<!DOCTYPE html><html><head><meta charset="UTF-8">'
+        f"<style>*{{margin:0;padding:0;box-sizing:border-box;}}"
+        f"html,body{{width:{width}px;height:{height}px;overflow:hidden;background:{bg_css};}}"
+        f"svg{{display:block;width:{width}px;height:{height}px;}}</style>"
+        f"</head><body>{svg_content}</body></html>"
+    )
     with tempfile.NamedTemporaryFile("w", suffix=".html", encoding="utf-8", delete=False) as tmp:
-        tmp.write(html_content)
+        tmp.write(html_doc)
         html_path = tmp.name
-
     try:
         file_url = "file:///" + html_path.replace("\\", "/")
         abs_out = os.path.abspath(output_path)
@@ -323,8 +149,10 @@ def _screenshot_html(html_content: str, output_path: str, width: int, height: in
             "--hide-scrollbars",
             f"--window-size={width},{height}",
             f"--screenshot={abs_out}",
-            file_url,
         ]
+        if transparent:
+            cmd.append("--default-background-color=00000000")
+        cmd.append(file_url)
         result = subprocess.run(cmd, capture_output=True, text=True, timeout=30)
         return result.returncode == 0 and os.path.exists(abs_out) and os.path.getsize(abs_out) > 0
     finally:
@@ -332,30 +160,259 @@ def _screenshot_html(html_content: str, output_path: str, width: int, height: in
             os.remove(html_path)
 
 
-def _render_with_pillow(text: str, output_path: str, width: int, height: int) -> None:
-    img = Image.new("RGB", (width, height), color=(10, 34, 60))
-    draw = ImageDraw.Draw(img)
+def _render_svg(svg_content: str, output_path: str, width: int, height: int, transparent: bool = False) -> bool:
+    rsvg_path = _find_rsvg()
+    if rsvg_path and _render_svg_via_rsvg(svg_content, output_path, width, height, rsvg_path):
+        return True
+    browser_path = _find_browser()
+    if browser_path and _render_svg_via_edge(svg_content, output_path, width, height, browser_path, transparent):
+        return True
+    return False
 
-    font_candidates = [
+
+def _exam_warriors_bg_svg(width: int, height: int, topic: str, band_y: int | None = None, band_h: int | None = None) -> str:
+    brand_title = html.escape(os.getenv("BRAND_TITLE", "Exam Warriors"))
+    footer_tag = html.escape(os.getenv("BRAND_FOOTER_LINK", "t.me/examwarriors_online").replace("https://", ""))
+    topic_esc = html.escape((topic or "Daily Quiz").upper())
+
+    band_svg = ""
+    if band_y is not None and band_h is not None:
+        band_svg = (
+            f'<rect x="0" y="{band_y}" width="{width}" height="{band_h}" fill="{PALETTE["band_cream"]}"/>'
+            f'<rect x="0" y="{band_y}" width="{width}" height="5" fill="{PALETTE["orange"]}"/>'
+            f'<rect x="0" y="{band_y + band_h - 5}" width="{width}" height="5" fill="{PALETTE["orange"]}"/>'
+        )
+
+    return f"""<svg xmlns="http://www.w3.org/2000/svg" width="{width}" height="{height}" viewBox="0 0 {width} {height}">
+  <defs>
+    <linearGradient id="ewBg" x1="0%" y1="0%" x2="85%" y2="100%">
+      <stop offset="0%" stop-color="{PALETTE['orange']}"/>
+      <stop offset="22%" stop-color="{PALETTE['coral']}"/>
+      <stop offset="48%" stop-color="{PALETTE['plum']}"/>
+      <stop offset="78%" stop-color="{PALETTE['royal_purple']}"/>
+      <stop offset="100%" stop-color="{PALETTE['deep_violet']}"/>
+    </linearGradient>
+    <radialGradient id="warmGlow" cx="18%" cy="14%" r="48%">
+      <stop offset="0%" stop-color="{PALETTE['apricot']}" stop-opacity="0.48"/>
+      <stop offset="100%" stop-color="{PALETTE['apricot']}" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="purpleGlow" cx="85%" cy="62%" r="52%">
+      <stop offset="0%" stop-color="#7C5CE6" stop-opacity="0.28"/>
+      <stop offset="100%" stop-color="#7C5CE6" stop-opacity="0"/>
+    </radialGradient>
+  </defs>
+
+  <rect width="{width}" height="{height}" fill="url(#ewBg)"/>
+  <rect width="{width}" height="{height}" fill="url(#warmGlow)"/>
+  <rect width="{width}" height="{height}" fill="url(#purpleGlow)"/>
+
+  <!-- Subtle Exam Warriors decorative doodles -->
+  <g fill="{PALETTE['white']}" fill-opacity="0.12" font-family="{FONT_STACK}" font-weight="bold">
+    <text x="88" y="130" font-size="42">+</text>
+    <text x="955" y="155" font-size="46">%</text>
+    <text x="945" y="845" font-size="44">✦</text>
+    <text x="72" y="1380" font-size="40">✦</text>
+    <text x="948" y="1425" font-size="42">+</text>
+    <circle cx="150" cy="245" r="5"/>
+    <circle cx="910" cy="240" r="6"/>
+    <circle cx="975" cy="1160" r="4"/>
+  </g>
+
+  <!-- Exam Warriors Top Header -->
+  <text x="{width // 2}" y="152" text-anchor="middle" font-family="{FONT_STACK}" font-size="68" font-weight="900"
+        fill="{PALETTE['ink_dark']}" stroke="{PALETTE['ink_dark']}" stroke-width="14" stroke-linejoin="round">{brand_title}</text>
+  <text x="{width // 2}" y="152" text-anchor="middle" font-family="{FONT_STACK}" font-size="68" font-weight="900"
+        fill="{PALETTE['white']}">{brand_title}</text>
+
+  <rect x="260" y="182" width="560" height="46" rx="23" fill="{PALETTE['ink_dark']}" fill-opacity="0.52" stroke="{PALETTE['gold']}" stroke-opacity="0.7" stroke-width="2"/>
+  <text x="{width // 2}" y="214" text-anchor="middle" font-family="{FONT_STACK}" font-size="25" font-weight="800" fill="{PALETTE['gold']}" letter-spacing="1.5">{topic_esc}</text>
+
+  {band_svg}
+
+  <!-- Safe-zone bottom branding (above Shorts/Reels UI overlay) -->
+  <rect x="275" y="1450" width="530" height="50" rx="25" fill="{PALETTE['ink_dark']}" fill-opacity="0.50" stroke="{PALETTE['soft_cream']}" stroke-opacity="0.35" stroke-width="1.5"/>
+  <text x="{width // 2}" y="1484" text-anchor="middle" font-family="{FONT_STACK}" font-size="27" font-weight="700" fill="{PALETTE['soft_cream']}">{footer_tag}</text>
+</svg>"""
+
+
+def _load_fallback_font(size: int) -> ImageFont.FreeTypeFont | ImageFont.ImageFont:
+    candidates = [
+        "C:/Windows/Fonts/arialbd.ttf",
         "C:/Windows/Fonts/Nirmala.ttc",
-        "C:/Windows/Fonts/Vrinda.ttf",
-        "/usr/share/fonts/truetype/noto/NotoSansBengali-Regular.ttf",
-        "/usr/share/fonts/truetype/lohit-bengali/Lohit-Bengali.ttf",
+        "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
+        "/usr/share/fonts/truetype/noto/NotoSansBengali-Bold.ttf",
         "C:/Windows/Fonts/Arial.ttf",
     ]
-    font_path = next((p for p in font_candidates if os.path.exists(p)), None)
-    font = ImageFont.truetype(font_path, size=48) if font_path else ImageFont.load_default()
+    path = next((p for p in candidates if os.path.exists(p)), None)
+    return ImageFont.truetype(path, size=size) if path else ImageFont.load_default()
 
-    lines = _wrap_text(text, 30)
-    line_height = 72
-    total_height = len(lines) * line_height
-    y = max(120, (height - total_height) // 2)
 
-    for line in lines:
-        draw.text((60, y), line, font=font, fill=(255, 255, 255))
-        y += line_height
+def _fallback_mcq_assets(
+    question: str,
+    options: list[str],
+    topic: str,
+    prefixes: list[str],
+    band_y: int,
+    band_h: int,
+    opt_h: int,
+    width: int,
+    height: int,
+    base_path: str,
+    q_sheet_path: str,
+    opts_sheet_path: str,
+) -> None:
+    base = Image.new("RGBA", (width, height), (74, 36, 140, 255))
+    draw = ImageDraw.Draw(base)
+    draw.rectangle([0, band_y, width, band_y + band_h], fill=(255, 242, 226, 255))
+    title_font = _load_fallback_font(54)
+    draw.text((width // 2, 120), "Exam Warriors", font=title_font, fill=(255, 255, 255, 255), anchor="mm")
+    base.convert("RGB").save(base_path)
 
-    img.save(output_path)
+    q_font = _load_fallback_font(44)
+    q_sheet = Image.new("RGB", (width, band_h * len(prefixes)), (255, 242, 226))
+    q_draw = ImageDraw.Draw(q_sheet)
+    for idx, pref in enumerate(prefixes):
+        lines = _wrap_text(pref, 34)[:4]
+        y0 = idx * band_h + (band_h - len(lines) * 56) // 2 + 24
+        for li, line in enumerate(lines):
+            q_draw.text((width // 2, y0 + li * 56), line, font=q_font, fill=(29, 8, 59), anchor="mm")
+    q_sheet.save(q_sheet_path)
+
+    opt_font = _load_fallback_font(44)
+    opts_sheet = Image.new("RGBA", (width, opt_h * 4), (0, 0, 0, 0))
+    o_draw = ImageDraw.Draw(opts_sheet)
+    labels = ["A", "B", "C", "D"]
+    for idx, opt in enumerate(options[:4]):
+        if not opt:
+            continue
+        lines = _wrap_text(f"{labels[idx]}. {opt}", 30)[:2]
+        y0 = idx * opt_h + 24
+        for li, line in enumerate(lines):
+            o_draw.text((115, y0 + li * 52), line, font=opt_font, fill=(255, 255, 255, 255))
+    opts_sheet.save(opts_sheet_path)
+
+
+def render_mcq_assets(
+    question: str,
+    options: list[str],
+    output_prefix: str,
+    topic: str = "Daily Quiz",
+    width: int = 1080,
+    height: int = 1920,
+) -> dict:
+    """
+    YouTube Shorts (c3ZPjsVLY7s) স্টাইলের MCQ অ্যানিমেশনের জন্য ৩টি লেয়ার ইমেজ তৈরি করে:
+    1. base_path: Exam Warriors ব্যাকগ্রাউন্ড + খালি প্রশ্ন ব্যান্ড + ব্র্যান্ডিং
+    2. q_sheet_path: প্রশ্ন টাইপরাইটার অ্যানিমেশনের প্রোগ্রেসিভ স্লাইস শিট
+    3. opts_sheet_path: ৪টি অপশনের (A., B., C., D.) ট্রান্সপারেন্ট RGBA শিট
+    """
+    os.makedirs(os.path.dirname(output_prefix) or ".", exist_ok=True)
+    base_path = f"{output_prefix}_base.png"
+    q_sheet_path = f"{output_prefix}_qsheet.png"
+    opts_sheet_path = f"{output_prefix}_optsheet.png"
+
+    q_clean = (question or "").strip()
+    q_len = len(q_clean)
+    if q_len <= 48:
+        q_font_size, q_max_chars, q_line_h = 54, 28, 68
+    elif q_len <= 88:
+        q_font_size, q_max_chars, q_line_h = 48, 32, 62
+    else:
+        q_font_size, q_max_chars, q_line_h = 42, 36, 54
+
+    full_q_lines = _wrap_text(q_clean, q_max_chars)[:4]
+    num_q_lines = max(1, len(full_q_lines))
+    band_y = 310
+    band_h = max(210, num_q_lines * q_line_h + 76)
+
+    prefixes = _build_typewriter_prefixes(q_clean, max_steps=12)
+    q_slices_svg = []
+    for i, pref in enumerate(prefixes):
+        slice_y = i * band_h
+        lines = _wrap_text(pref, q_max_chars)[:4]
+        text_block_h = len(lines) * q_line_h
+        first_baseline = slice_y + (band_h - text_block_h) // 2 + int(q_font_size * 0.82)
+        tspans = _svg_tspans(lines, width // 2, q_line_h, anchor="middle")
+        q_slices_svg.append(
+            f'<rect x="0" y="{slice_y}" width="{width}" height="{band_h}" fill="{PALETTE["band_cream"]}"/>'
+            f'<rect x="0" y="{slice_y}" width="{width}" height="5" fill="{PALETTE["orange"]}"/>'
+            f'<rect x="0" y="{slice_y + band_h - 5}" width="{width}" height="5" fill="{PALETTE["orange"]}"/>'
+            f'<text x="{width // 2}" y="{first_baseline}" font-family="{FONT_STACK}" '
+            f'font-size="{q_font_size}" font-weight="800" fill="{PALETTE["ink_dark"]}">{tspans}</text>'
+        )
+
+    q_sheet_h = band_h * len(prefixes)
+    q_sheet_svg = (
+        f'<svg xmlns="http://www.w3.org/2000/svg" width="{width}" height="{q_sheet_h}" viewBox="0 0 {width} {q_sheet_h}">'
+        + "".join(q_slices_svg)
+        + "</svg>"
+    )
+
+    # Options layout (directly on gradient, left-aligned column like reference Short)
+    labels = ["A", "B", "C", "D"]
+    max_opt_len = max((len(o or "") for o in options[:4]), default=10)
+    if max_opt_len <= 24:
+        opt_font_size, opt_max_chars, opt_line_h, opt_h = 50, 26, 62, 134
+    elif max_opt_len <= 42:
+        opt_font_size, opt_max_chars, opt_line_h, opt_h = 44, 30, 54, 146
+    else:
+        opt_font_size, opt_max_chars, opt_line_h, opt_h = 38, 34, 48, 152
+
+    opts_y_start = band_y + band_h + 70
+    # Ensure options never reach bottom Shorts overlay (y <= 1410)
+    available_h = 1410 - opts_y_start
+    if opt_h * 4 > available_h:
+        opt_h = max(110, available_h // 4)
+
+    opt_rows_svg = []
+    for idx, opt in enumerate(options[:4]):
+        clean_opt = (opt or "").strip()
+        if not clean_opt:
+            continue
+        row_y = idx * opt_h
+        opt_lines = _wrap_text(f"{labels[idx]}. {clean_opt}", opt_max_chars)[:2]
+        block_h = len(opt_lines) * opt_line_h
+        first_baseline = row_y + (opt_h - block_h) // 2 + int(opt_font_size * 0.80)
+        tspans = _svg_tspans(opt_lines, 118, opt_line_h, anchor="start")
+        # Subtle dark purple outline behind white text for crisp contrast + white foreground
+        opt_rows_svg.append(
+            f'<text x="118" y="{first_baseline + 3}" font-family="{FONT_STACK}" '
+            f'font-size="{opt_font_size}" font-weight="800" fill="{PALETTE["ink_dark"]}" fill-opacity="0.55">{tspans}</text>'
+            f'<text x="118" y="{first_baseline}" font-family="{FONT_STACK}" '
+            f'font-size="{opt_font_size}" font-weight="800" fill="{PALETTE["white"]}">{tspans}</text>'
+        )
+
+    opts_sheet_h = opt_h * 4
+    opts_sheet_svg = (
+        f'<svg xmlns="http://www.w3.org/2000/svg" width="{width}" height="{opts_sheet_h}" viewBox="0 0 {width} {opts_sheet_h}">'
+        + "".join(opt_rows_svg)
+        + "</svg>"
+    )
+
+    base_svg = _exam_warriors_bg_svg(width, height, topic, band_y=band_y, band_h=band_h)
+
+    ok_base = _render_svg(base_svg, base_path, width, height, transparent=False)
+    ok_q = _render_svg(q_sheet_svg, q_sheet_path, width, q_sheet_h, transparent=False)
+    ok_opts = _render_svg(opts_sheet_svg, opts_sheet_path, width, opts_sheet_h, transparent=True)
+
+    if not (ok_base and ok_q and ok_opts):
+        _fallback_mcq_assets(
+            q_clean, options, topic, prefixes, band_y, band_h, opt_h,
+            width, height, base_path, q_sheet_path, opts_sheet_path,
+        )
+
+    return {
+        "base_path": base_path,
+        "q_sheet_path": q_sheet_path,
+        "opts_sheet_path": opts_sheet_path,
+        "width": width,
+        "height": height,
+        "band_y": band_y,
+        "band_h": band_h,
+        "num_q_steps": len(prefixes),
+        "opts_y_start": opts_y_start,
+        "opt_h": opt_h,
+    }
 
 
 def generate_mcq_slide(
@@ -365,80 +422,43 @@ def generate_mcq_slide(
     highlight_index: int | None = None,
     width: int = 1080,
     height: int = 1920,
+    topic: str = "Daily Quiz",
 ) -> str:
-    """MCQ ফরম্যাটের 9:16 মোবাইল স্লাইড তৈরি করে (প্রশ্ন ও ৪টি অপশন কার্ডসহ)।"""
+    """স্ট্যাটিক MCQ স্লাইড (ব্যাকওয়ার্ড কম্প্যাটিবিলিটির জন্য; প্রিভিউ বা থাম্বনেইল তৈরিতেও ব্যবহারযোগ্য)।"""
     os.makedirs(os.path.dirname(output_path) or ".", exist_ok=True)
-    font_stack = "'Noto Sans Bengali', 'Lohit Bengali', 'Nirmala UI', sans-serif"
+    tmp_prefix = output_path + ".tmp"
+    assets = render_mcq_assets(question, options, tmp_prefix, topic=topic, width=width, height=height)
+    try:
+        frame = Image.open(assets["base_path"]).convert("RGBA")
+        q_sheet = Image.open(assets["q_sheet_path"]).convert("RGBA")
+        opts_sheet = Image.open(assets["opts_sheet_path"]).convert("RGBA")
 
-    rsvg_path = _find_rsvg()
-    if rsvg_path:
-        q_lines = _wrap_text(question, 26)[:5]
-        q_tspans = _svg_tspans(q_lines, 268, 430, 56)
+        last_idx = assets["num_q_steps"] - 1
+        q_crop = q_sheet.crop((0, last_idx * assets["band_h"], width, (last_idx + 1) * assets["band_h"]))
+        frame.alpha_composite(q_crop, (0, assets["band_y"]))
 
-        opts_svg = []
-        opt_y = 660
-        for idx, opt in enumerate(options[:4]):
-            if not opt:
+        opt_h = assets["opt_h"]
+        for i in range(4):
+            if not (options[i] if i < len(options) else ""):
                 continue
-            is_correct = highlight_index is not None and idx == highlight_index
-            fill = "url(#greenGrad)" if is_correct else "#f6eedc"
-            text_color = "#ffffff" if is_correct else "#0f172a"
-            stroke = ' stroke="#fde68a" stroke-width="5"' if is_correct else ""
-            opt_lines = _wrap_text(opt, 30)[:2]
-            text_y = opt_y + (64 if len(opt_lines) == 1 else 46)
-            tspans = _svg_tspans(opt_lines, 138, text_y, 44)
-            check_svg = (
-                f'<circle cx="910" cy="{opt_y + 52}" r="24" fill="#ffffff"/>'
-                f'<path d="M899 {opt_y + 52} l8 9 l15 -17" stroke="#059669" stroke-width="5" fill="none" stroke-linecap="round" stroke-linejoin="round"/>'
-                if is_correct else ""
-            )
-            opts_svg.append(
-                f'<rect x="104" y="{opt_y}" width="872" height="106" rx="22" fill="{fill}"{stroke}/>'
-                f'<text x="138" y="{text_y}" fill="{text_color}" font-family="{font_stack}" font-size="36" font-weight="bold">{tspans}</text>'
-                f'{check_svg}'
-            )
-            opt_y += 134
+            opt_crop = opts_sheet.crop((0, i * opt_h, width, (i + 1) * opt_h))
+            y_pos = assets["opts_y_start"] + i * opt_h
+            frame.alpha_composite(opt_crop, (0, y_pos))
+            if highlight_index is not None and i == highlight_index:
+                bbox = opt_crop.getbbox()
+                if bbox:
+                    bx1 = max(60, bbox[0] - 24)
+                    by1 = y_pos + max(4, bbox[1] - 14)
+                    bx2 = min(width - 60, bbox[2] + 24)
+                    by2 = y_pos + min(opt_h - 4, bbox[3] + 14)
+                    draw = ImageDraw.Draw(frame)
+                    draw.rectangle([bx1, by1, bx2, by2], outline=(255, 210, 63, 255), width=6)
 
-        inner_svg = f"""
-        <rect x="56" y="310" width="968" height="1140" rx="34" fill="#081c34" fill-opacity="0.88" stroke="#d4af37" stroke-opacity="0.65" stroke-width="3"/>
-        <rect x="104" y="365" width="132" height="132" rx="22" fill="#0d2a49" stroke="#d4af37" stroke-opacity="0.7" stroke-width="2.5"/>
-        <!-- Vector Trophy -->
-        <path d="M146 398 h48 v30 c0 16 -10 28 -24 31 v14 h18 v10 h-36 v-10 h18 v-14 c-14 -3 -24 -15 -24 -31 z" fill="#f5c542"/>
-        <path d="M146 406 h-12 c0 16 6 24 12 24 M194 406 h12 c0 16 -6 24 -12 24" stroke="#f5c542" stroke-width="4" fill="none"/>
-        <text x="268" y="430" fill="#ffffff" font-family="{font_stack}" font-size="44" font-weight="bold">{q_tspans}</text>
-        {''.join(opts_svg)}
-        """
-        svg_content = _svg_shell(width, height, inner_svg)
-        if _render_svg_to_png(svg_content, output_path, width, height, rsvg_path):
-            return output_path
-
-    browser_path = _find_browser()
-    if browser_path:
-        q_html = html.escape(question)
-        opts_html = []
-        for idx, opt in enumerate(options[:4]):
-            if not opt:
-                continue
-            is_correct = highlight_index is not None and idx == highlight_index
-            cls = "option-pill correct" if is_correct else "option-pill"
-            tick = "<span>✅</span>" if is_correct else ""
-            opts_html.append(f'<div class="{cls}"><span>{html.escape(opt)}</span>{tick}</div>')
-
-        inner = f"""
-        <div class="q-header">
-          <div class="trophy-box">🏆</div>
-          <div class="question-text">{q_html}</div>
-        </div>
-        <div class="options">
-          {''.join(opts_html)}
-        </div>
-        """
-        full_html = _base_page_shell(width, height, inner)
-        if _screenshot_html(full_html, output_path, width, height, browser_path):
-            return output_path
-
-    fallback = question + "\n\n" + "\n".join(options)
-    _render_with_pillow(fallback, output_path, width, height)
+        frame.convert("RGB").save(output_path)
+    finally:
+        for p in (assets["base_path"], assets["q_sheet_path"], assets["opts_sheet_path"]):
+            if os.path.exists(p):
+                os.remove(p)
     return output_path
 
 
@@ -452,51 +472,36 @@ def generate_info_slide(
     width: int = 1080,
     height: int = 1920,
 ) -> str:
-    """তথ্যভিত্তিক ভিডিওর জন্য প্রতি স্ক্রিনে একটি করে পয়েন্ট/তথ্য রেন্ডার করে।"""
+    """তথ্যভিত্তিক ভিডিওর জন্য Exam Warriors থিমে প্রতি স্ক্রিনে একটি করে পয়েন্ট রেন্ডার করে।"""
     os.makedirs(os.path.dirname(output_path) or ".", exist_ok=True)
-    font_stack = "'Noto Sans Bengali', 'Lohit Bengali', 'Nirmala UI', sans-serif"
+    counter_text = f"{slide_num} / {total_slides}" if total_slides > 1 else ""
+    h_lines = _wrap_text(heading, 24)[:2]
+    p_lines = _wrap_text(point, 26)[:7]
 
-    rsvg_path = _find_rsvg()
-    if rsvg_path:
-        badge_text = html.escape(topic or "তথ্য")
-        counter_text = f"{slide_num} / {total_slides}" if total_slides > 1 else ""
-        h_lines = _wrap_text(heading, 24)[:2]
-        h_tspans = _svg_tspans(h_lines, 108, 520, 62)
+    h_tspans = _svg_tspans(h_lines, width // 2, 62, anchor="middle")
+    p_tspans = _svg_tspans(p_lines, 132, 62, anchor="start")
 
-        p_lines = _wrap_text(point, 26)[:7]
-        p_tspans = _svg_tspans(p_lines, 140, 770, 64)
+    base_svg = _exam_warriors_bg_svg(width, height, topic or "Daily Fact")
+    inner = f"""
+    <rect x="64" y="310" width="952" height="1060" rx="34" fill="{PALETTE['ink_dark']}" fill-opacity="0.58" stroke="{PALETTE['gold']}" stroke-opacity="0.7" stroke-width="3"/>
+    <text x="955" y="370" text-anchor="end" fill="{PALETTE['gold']}" font-family="{FONT_STACK}" font-size="30" font-weight="bold">{counter_text}</text>
+    <text x="{width // 2}" y="445" font-family="{FONT_STACK}" font-size="50" font-weight="900" fill="{PALETTE['gold']}">{h_tspans}</text>
+    <line x1="115" y1="575" x2="965" y2="575" stroke="{PALETTE['orange']}" stroke-opacity="0.6" stroke-width="3"/>
+    <rect x="104" y="620" width="872" height="660" rx="26" fill="{PALETTE['band_cream']}"/>
+    <text x="132" y="715" font-family="{FONT_STACK}" font-size="44" font-weight="800" fill="{PALETTE['ink_dark']}">{p_tspans}</text>
+    """
+    full_svg = base_svg.replace("</svg>", inner + "\n</svg>")
+    if _render_svg(full_svg, output_path, width, height, transparent=False):
+        return output_path
 
-        inner_svg = f"""
-        <rect x="56" y="340" width="968" height="1060" rx="34" fill="#081c34" fill-opacity="0.88" stroke="#d4af37" stroke-opacity="0.65" stroke-width="3"/>
-        <rect x="108" y="395" width="320" height="58" rx="29" fill="url(#goldGrad)"/>
-        <text x="268" y="435" text-anchor="middle" fill="#07182c" font-family="{font_stack}" font-size="30" font-weight="bold">{badge_text}</text>
-        <text x="968" y="435" text-anchor="end" fill="#e2e8f0" font-family="{font_stack}" font-size="32" font-weight="bold">{counter_text}</text>
-        <text x="108" y="520" fill="#fde68a" font-family="{font_stack}" font-size="48" font-weight="bold">{h_tspans}</text>
-        <line x1="108" y1="640" x2="972" y2="640" stroke="#d4af37" stroke-opacity="0.35" stroke-width="2"/>
-        <rect x="104" y="685" width="872" height="560" rx="26" fill="#f6eedc"/>
-        <text x="140" y="770" fill="#0f172a" font-family="{font_stack}" font-size="44" font-weight="bold">{p_tspans}</text>
-        """
-        svg_content = _svg_shell(width, height, inner_svg)
-        if _render_svg_to_png(svg_content, output_path, width, height, rsvg_path):
-            return output_path
-
-    browser_path = _find_browser()
-    if browser_path:
-        badge_text = html.escape(topic or "তথ্য")
-        counter_text = f"{slide_num} / {total_slides}" if total_slides > 1 else ""
-        inner = f"""
-        <div class="info-meta">
-          <div class="badge">{badge_text}</div>
-          <div class="counter">{counter_text}</div>
-        </div>
-        <div class="info-heading">{html.escape(heading)}</div>
-        <div class="info-point-box">{html.escape(point)}</div>
-        """
-        full_html = _base_page_shell(width, height, inner)
-        if _screenshot_html(full_html, output_path, width, height, browser_path):
-            return output_path
-
-    _render_with_pillow(f"{heading}\n\n{point}", output_path, width, height)
+    img = Image.new("RGB", (width, height), (74, 36, 140))
+    draw = ImageDraw.Draw(img)
+    font = _load_fallback_font(44)
+    y = 400
+    for line in h_lines + [""] + p_lines:
+        draw.text((80, y), line, font=font, fill=(255, 255, 255))
+        y += 62
+    img.save(output_path)
     return output_path
 
 

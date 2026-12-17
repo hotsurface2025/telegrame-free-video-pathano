@@ -6,9 +6,9 @@ from telegram.ext import Application, CommandHandler, MessageHandler, filters, C
 from telegram.request import HTTPXRequest
 
 from script_writer import prepare_video_content
-from tts_client import bangla_tts_async
-from slide_generator import generate_mcq_slide, generate_info_slide
-from video_maker import make_multi_slide_video
+from tts_client import tts_async
+from slide_generator import render_mcq_assets, generate_info_slide
+from video_maker import make_animated_mcq_video, make_multi_slide_video
 
 logging.basicConfig(
     format="%(asctime)s - %(name)s - %(levelname)s - %(message)s", level=logging.INFO
@@ -21,62 +21,113 @@ SLIDE_HEIGHT = int(os.getenv("SLIDE_HEIGHT", "1920"))
 os.makedirs(OUTPUT_DIR, exist_ok=True)
 
 
+HELP_TEXT = (
+    "Exam Warriors MCQ Reel Bot-এ স্বাগতম! 🎬\n\n"
+    "যেভাবে ব্যবহার করবেন:\n"
+    "• যেকোনো টপিক বা প্রশ্ন পাঠান (যেমন: `Pharma MCQ`, `3 Science GK`, বা সরাসরি MCQ পেস্ট করুন) — ইংরেজিতে YouTube Shorts স্টাইলে অ্যানিমেটেড MCQ রিল তৈরি হবে।\n"
+    "• `/mcq <topic বা প্রশ্ন>` — ইংরেজি MCQ রিল তৈরি\n"
+    "• `/mcqbn <topic বা প্রশ্ন>` — বাংলা MCQ রিল তৈরি\n"
+    "• `/info <topic>` — ইনফো স্লাইড রিল তৈরি\n"
+    "• অথবা `.txt` ফাইলে MCQ লিখে পাঠান — মাল্টি-MCQ রিল তৈরি হবে!"
+)
+
+
 async def start_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    await update.message.reply_text(
-        "স্বাগতম! আমাকে যেকোনো বাংলা MCQ অথবা তথ্য/টপিক পাঠান:\n"
-        "• MCQ হলে প্রশ্ন, ৪টি অপশন ও সঠিক উত্তর হাইলাইটসহ ভিডিও হবে।\n"
-        "• তথ্য/টপিক হলে প্রতি স্ক্রিনে ১টি করে পয়েন্টসহ মাল্টি-স্লাইড ভিডিও হবে।"
-    )
+    await update.message.reply_text(HELP_TEXT, parse_mode="Markdown")
 
 
-async def create_and_send_video(chat_id: int, message_id: int, text: str, context: ContextTypes.DEFAULT_TYPE):
-    """Gemini -> NVIDIA পাইপলাইন দিয়ে MCQ বা প্রতি-স্ক্রিন-এক-তথ্য ভিডিও বানিয়ে টেলিগ্রামে পাঠায়।"""
+async def help_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    await update.message.reply_text(HELP_TEXT, parse_mode="Markdown")
+
+
+async def create_and_send_video(
+    chat_id: int,
+    message_id: int,
+    text: str,
+    context: ContextTypes.DEFAULT_TYPE,
+    language: str | None = None,
+    force_mode: str | None = None,
+):
+    """Gemini -> NVIDIA পাইপলাইন দিয়ে অ্যানিমেটেড MCQ বা Info রিল বানিয়ে টেলিগ্রামে পাঠায়।"""
     prefix = f"{chat_id}_{message_id}"
     video_path = os.path.join(OUTPUT_DIR, f"video_{prefix}.mp4")
     temp_files: list[str] = [video_path]
 
     try:
-        # ১. Gemini প্রম্পট সাজিয়ে NVIDIA-কে পাঠাবে -> চূড়ান্ত স্ট্রাকচার তৈরি
-        content = await asyncio.to_thread(prepare_video_content, text)
-        logger.info("Pipeline: %s | Mode: %s | Topic: %s", content.get("pipeline"), content.get("mode"), content.get("topic"))
-
-        tasks = []
-        segments: list[tuple[str, str]] = []
+        content = await asyncio.to_thread(prepare_video_content, text, language, force_mode)
+        lang = content.get("language", "en")
+        logger.info(
+            "Pipeline: %s | Mode: %s | Lang: %s | Topic: %s",
+            content.get("pipeline"),
+            content.get("mode"),
+            lang,
+            content.get("topic"),
+        )
 
         if content["mode"] == "mcq":
-            q_slide = os.path.join(OUTPUT_DIR, f"slide_{prefix}_q.png")
-            q_audio = os.path.join(OUTPUT_DIR, f"voice_{prefix}_q.mp3")
-            a_slide = os.path.join(OUTPUT_DIR, f"slide_{prefix}_a.png")
-            a_audio = os.path.join(OUTPUT_DIR, f"voice_{prefix}_a.mp3")
-            temp_files.extend([q_slide, q_audio, a_slide, a_audio])
-            segments = [(q_slide, q_audio), (a_slide, a_audio)]
+            questions = content.get("questions") or []
+            tasks = []
+            mcq_items_pending: list[dict] = []
 
-            tasks.extend([
-                asyncio.to_thread(
-                    generate_mcq_slide,
-                    content["question"],
-                    content["options"],
-                    q_slide,
-                    None,
+            for q_idx, q in enumerate(questions):
+                q_prefix = os.path.join(OUTPUT_DIR, f"mcq_{prefix}_{q_idx}")
+                q_audio = os.path.join(OUTPUT_DIR, f"voice_{prefix}_{q_idx}_q.mp3")
+                ans_audio = os.path.join(OUTPUT_DIR, f"voice_{prefix}_{q_idx}_ans.mp3")
+                opt_audios = [
+                    os.path.join(OUTPUT_DIR, f"voice_{prefix}_{q_idx}_opt{i}.mp3") if q["options"][i] else ""
+                    for i in range(4)
+                ]
+                temp_files.extend([q_audio, ans_audio] + [p for p in opt_audios if p])
+
+                render_idx = len(tasks)
+                tasks.append(asyncio.to_thread(
+                    render_mcq_assets,
+                    q["question"],
+                    q["options"],
+                    q_prefix,
+                    content["topic"],
                     SLIDE_WIDTH,
                     SLIDE_HEIGHT,
-                ),
-                bangla_tts_async(content["question_voice"], q_audio),
-                asyncio.to_thread(
-                    generate_mcq_slide,
-                    content["question"],
-                    content["options"],
-                    a_slide,
-                    content["correct_index"],
-                    SLIDE_WIDTH,
-                    SLIDE_HEIGHT,
-                ),
-                bangla_tts_async(content["answer_voice"], a_audio),
-            ])
-            caption = f"[{content['topic']}] {content['question']}"
+                ))
+                tasks.append(tts_async(q["question_voice"], q_audio, language=lang))
+                for i in range(4):
+                    if opt_audios[i] and q["option_voices"][i]:
+                        tasks.append(tts_async(q["option_voices"][i], opt_audios[i], language=lang))
+                tasks.append(tts_async(q["answer_voice"], ans_audio, language=lang))
+
+                mcq_items_pending.append({
+                    "render_idx": render_idx,
+                    "options": q["options"],
+                    "correct_index": q["correct_index"],
+                    "q_audio": q_audio,
+                    "opt_audios": opt_audios,
+                    "ans_audio": ans_audio,
+                })
+
+            results = await asyncio.gather(*tasks)
+
+            mcq_items = []
+            for item in mcq_items_pending:
+                assets = results[item["render_idx"]]
+                temp_files.extend([assets["base_path"], assets["q_sheet_path"], assets["opts_sheet_path"]])
+                mcq_items.append({
+                    "assets": assets,
+                    "options": item["options"],
+                    "correct_index": item["correct_index"],
+                    "q_audio": item["q_audio"],
+                    "opt_audios": item["opt_audios"],
+                    "ans_audio": item["ans_audio"],
+                })
+
+            await asyncio.to_thread(make_animated_mcq_video, mcq_items, video_path)
+            q_count = len(questions)
+            first_q = questions[0]["question"] if questions else ""
+            caption = f"[{content['topic']}] ({q_count} MCQ) {first_q}"
         else:
             slides = content["slides"]
             total = len(slides)
+            tasks = []
+            segments: list[tuple[str, str]] = []
             for idx, item in enumerate(slides, start=1):
                 s_path = os.path.join(OUTPUT_DIR, f"slide_{prefix}_{idx}.png")
                 a_path = os.path.join(OUTPUT_DIR, f"voice_{prefix}_{idx}.mp3")
@@ -94,17 +145,13 @@ async def create_and_send_video(chat_id: int, message_id: int, text: str, contex
                         SLIDE_WIDTH,
                         SLIDE_HEIGHT,
                     ),
-                    bangla_tts_async(item["voice"], a_path),
+                    tts_async(item["voice"], a_path, language=lang),
                 ])
-            caption = f"[{content['topic']}] {slides[0]['heading']}" if slides else "আপনার বাংলা ভিডিও তৈরি হলো! 🎬"
 
-        # ২. সব স্লাইড ও বাংলা ভয়েস একসাথে (প্যারালালে) তৈরি
-        await asyncio.gather(*tasks)
+            await asyncio.gather(*tasks)
+            await asyncio.to_thread(make_multi_slide_video, segments, video_path)
+            caption = f"[{content['topic']}] {slides[0]['heading']}" if slides else "Your Exam Warriors Reel is ready! 🎬"
 
-        # ৩. সব স্লাইড ও অডিও জুড়ে একটি MP4 ভিডিও বানানো
-        await asyncio.to_thread(make_multi_slide_video, segments, video_path)
-
-        # ৪. টেলিগ্রামে ভিডিও পাঠানো
         with open(video_path, "rb") as video_file:
             await context.bot.send_video(
                 chat_id=chat_id,
@@ -126,20 +173,70 @@ async def create_and_send_video(chat_id: int, message_id: int, text: str, contex
         )
     finally:
         for path in temp_files:
-            if os.path.exists(path):
+            if path and os.path.exists(path):
                 try:
                     os.remove(path)
                 except OSError:
                     pass
 
 
-async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    user_text = update.message.text
-    chat_id = update.effective_chat.id
-    message_id = update.message.message_id
+async def _dispatch_job(
+    update: Update,
+    context: ContextTypes.DEFAULT_TYPE,
+    text: str,
+    language: str | None = None,
+    force_mode: str | None = None,
+):
+    clean = (text or "").strip()
+    if not clean:
+        await update.message.reply_text("দয়া করে একটি টপিক বা MCQ লিখুন। যেমন: `/mcq Pharma Quiz`", parse_mode="Markdown")
+        return
+    await update.message.reply_text("আপনার রিকোয়েস্ট পেলাম! Exam Warriors স্টাইলে অ্যানিমেটেড রিল তৈরি করছি...")
+    asyncio.create_task(
+        create_and_send_video(
+            update.effective_chat.id,
+            update.message.message_id,
+            clean,
+            context,
+            language=language,
+            force_mode=force_mode,
+        )
+    )
 
-    await update.message.reply_text("আপনার লেখাটি পেলাম। Gemini + NVIDIA দিয়ে সাজিয়ে ভিডিও তৈরি করছি...")
-    asyncio.create_task(create_and_send_video(chat_id, message_id, user_text, context))
+
+async def mcq_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    arg_text = " ".join(context.args) if context.args else ""
+    await _dispatch_job(update, context, arg_text, language="en", force_mode="mcq")
+
+
+async def mcq_bn_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    arg_text = " ".join(context.args) if context.args else ""
+    await _dispatch_job(update, context, arg_text, language="bn", force_mode="mcq")
+
+
+async def info_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    arg_text = " ".join(context.args) if context.args else ""
+    await _dispatch_job(update, context, arg_text, language=None, force_mode="info")
+
+
+async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    await _dispatch_job(update, context, update.message.text or "")
+
+
+async def handle_document(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    doc = update.message.document
+    if not doc:
+        return
+    if doc.file_size and doc.file_size > 200_000:
+        await update.message.reply_text("ফাইলটি অনেক বড় (সর্বোচ্চ 200KB `.txt` ফাইল দিন)।")
+        return
+    tg_file = await doc.get_file()
+    raw_bytes = await tg_file.download_as_bytearray()
+    try:
+        text = raw_bytes.decode("utf-8")
+    except UnicodeDecodeError:
+        text = raw_bytes.decode("latin-1", errors="ignore")
+    await _dispatch_job(update, context, text, language=None, force_mode="mcq")
 
 
 def run_bot(token: str):
@@ -152,6 +249,11 @@ def run_bot(token: str):
     )
     app = Application.builder().token(token).request(request).build()
     app.add_handler(CommandHandler("start", start_command))
+    app.add_handler(CommandHandler("help", help_command))
+    app.add_handler(CommandHandler(["mcq", "mcqen"], mcq_command))
+    app.add_handler(CommandHandler("mcqbn", mcq_bn_command))
+    app.add_handler(CommandHandler("info", info_command))
+    app.add_handler(MessageHandler(filters.Document.MimeType("text/plain"), handle_document))
     app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, handle_message))
-    logger.info("Bot শুরু হয়েছে...")
+    logger.info("Exam Warriors MCQ Video Bot শুরু হয়েছে...")
     app.run_polling()
